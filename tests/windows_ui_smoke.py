@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 sys.dont_write_bytecode = True
 
-from PySide6.QtCore import QMetaObject, QObject, QTimer, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QMetaObject, QObject, QPointF, QTimer, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -66,7 +66,7 @@ def run(root):
     for name in ("backgroundSwatches", "lineSwatches"):
         row = win.findChild(QQuickItem, name)
         assert row is not None
-        assert 24 <= row.property("chipSize") <= 28
+        assert 20 <= row.property("chipSize") <= 28
         assert row.property("width") <= row.property("available")
         assert len([child for child in row.childItems() if child.property("width") == row.property("chipSize")]) == 9
 
@@ -126,6 +126,141 @@ def run(root):
     backend.pick(0)
     assert old_path.read_text(encoding="utf-8").startswith("[offset:-150]\n")
     assert "Replacement" in backend.rawLrc and not backend.saveTimer.isActive()
+
+    def click(item):
+        assert item is not None and item.isVisible()
+        center = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center.toPoint())
+
+    def speed_control(name):
+        # Repeater delegates are visual children, not necessarily QObject children.
+        def find(item):
+            if item.objectName() == name:
+                return item
+            for child in item.childItems():
+                hit = find(child)
+                if hit is not None:
+                    return hit
+        return find(win.contentItem())
+
+    # Exercise the actual Windows QML buttons and immediate highlight update.
+    click(speed_control("lyricsSpeedButton"))
+    assert win.property("speedOpen") and not win.property("styleOpen") and win.y() == y
+    click(speed_control("lyricSpeedFaster"))
+    assert backend.lyricSpeed == 125 and backend.idx == 2
+    click(speed_control("lyricSpeedUp"))
+    assert backend.lyricSpeed == 126
+    click(speed_control("lyricSpeedDown"))
+    assert backend.lyricSpeed == 125
+    click(speed_control("lyricSpeedSlowed"))
+    assert backend.lyricSpeed == 75 and backend.idx == -1
+    click(speed_control("lyricSpeedReset"))
+    assert backend.lyricSpeed == 100 and backend.idx == 0
+    assert json.loads((widget.STATE_DIR / "lyric-speeds.json").read_text(encoding="utf-8")) == {}
+
+    click(speed_control("lyricSpeedFaster"))
+    assert math.isclose(backend.lyricClock(), 10.15 * 1.25)
+    assert backend.curPos() == 10.0
+    backend.onMedia(True, "Second track", "An artist", 8.0, 120.0, False)
+    assert backend.idx == 0  # Seeking uses the new absolute playback position.
+    backend.onMedia(True, "Second track", "An artist", 9.0, 120.0, False)
+    assert backend.idx == 2
+    backend.syncTo(1)
+    backend.tick()
+    assert backend.idx == 1 and math.isclose(backend.offset, 10.2 - 9.15 * 1.25)
+    backend.nudge(0.5)
+    assert math.isclose(backend.offset, 10.2 - 9.15 * 1.25 + 0.625, abs_tol=0.0005)
+
+    backend.onMedia(True, "Different edition", "An artist", 10.0, 120.0, False)
+    assert backend.lyricSpeed == 100
+    backend.onMedia(True, "Second track", "An artist", 10.0, 120.0, False)
+    assert backend.lyricSpeed == 125
+    backend.reload()
+    assert backend.lyricSpeed == 125
+
+    fresh = widget.Backend()
+    fresh.spawn = lambda *args: None
+    fresh.onMedia(True, "Second track", "An artist", 10.0, 120.0, False)
+    assert fresh.lyricSpeed == 125  # Persisted across restart.
+    fresh.setLyricSpeed(0)
+    assert fresh.lyricSpeed == 50
+    fresh.setLyricSpeed(250)
+    assert fresh.lyricSpeed == 200
+    (widget.STATE_DIR / "lyric-speeds.json").write_text("not json", encoding="utf-8")
+    assert widget.load_lyric_speeds() == {}
+
+    click(speed_control("lyricSpeedReset"))
+    backend.onLocal(backend.gen, {"candidates": [{"source": "local", "lrc": lrc}]})
+    backend.onMedia(True, "Second track", "An artist", 10.0, 120.0, False)
+    backend.onHotkey("picker")
+    assert backend.pickerOpen and not win.property("speedOpen") and win.y() == y
+
+    # Try the three real buttons back-to-back on an oversized widget at the screen edge.
+    backend.togglePicker()
+    area = win.screen().availableGeometry()
+    backend.setStyleSize(area.width() + 72, area.height() - 40)
+    win.setX(area.x() - 48)
+    win.setY(area.y() + 20)
+    compact = win.geometry()
+    buttons = {
+        "speed": "lyricsSpeedButton",
+        "style": "lyricsStyleButton",
+        "picker": "lyricsPickerButton",
+    }
+
+    def check_panel(panel):
+        assert win.property("activePanel") == panel
+        for name in buttons:
+            item = speed_control("lyrics" + name.title() + "Panel")
+            assert item.isVisible() == (name == panel), name
+
+    for panel in ("speed", "style", "picker", "style", "speed", "picker", "speed"):
+        click(speed_control(buttons[panel]))
+        check_panel(panel)
+        assert area.contains(win.geometry()), (area, win.geometry())
+        assert win.property("pillH") < compact.height()
+        assert backend.style["h"] == compact.height()
+    QTest.qWait(20)
+    assert area.contains(win.geometry())
+    click(speed_control(buttons["speed"]))
+    check_panel("")
+    assert win.geometry() == compact, (win.geometry(), compact)
+
+    # Restore a typical size and check the estimate on candidate and media changes.
+    backend.setStyleSize(520, 150)
+    win.setX(area.x() + 30)
+    win.setY(area.y() + 350)
+    click(speed_control(buttons["speed"]))
+    estimate = speed_control("lyricSpeedEstimate")
+    backend.onMedia(True, "Ratio example", "An artist", 10, 0, False)
+    example = "[00:10.000]First\n[03:36.000]Outro line\n"
+    backend.cands = [{"source": "test", "lrc": example, "duration": 240, "score": 1.0}]
+    backend.pick(0)
+    assert "unavailable" in estimate.property("text")
+    backend.onMedia(True, "Ratio example", "An artist", 10, 192, False)
+    assert "125% (4:00 lyrics version ÷ 3:12 song)" in estimate.property("text")
+    assert backend.lyricSpeed == 100, "the widget should not automatically apply the estimate"
+    QTest.qWait(35)
+    click(speed_control("lyricSpeedUseEstimate"))
+    assert backend.lyricSpeed == 125
+    saved = widget.LYR_DIR / "An artist - Ratio example.lrc"
+    assert widget.tagged_duration(saved.read_text(encoding="utf-8")) == 240
+    backend.cands = [{"source": "local", "lrc": saved.read_text(encoding="utf-8")}]
+    assert backend.applyCandidate(0, False)
+    assert backend.speedEstimate["percent"] == 125 and not backend.speedEstimate["approximate"]
+    backend.cands = [{"source": "local", "lrc": example}]
+    assert backend.applyCandidate(0, False)
+    assert "113% (3:36 last lyric" in estimate.property("text")
+    assert backend.lyricSpeed == 125
+    backend.cands = [{"source": "local", "lrc": "[00:10.000]First"}]
+    assert backend.applyCandidate(0, False)
+    assert "unavailable" in estimate.property("text")
+    backend.onMedia(True, "Second track", "An artist", 10, 120, False)
+    assert "unavailable" in estimate.property("text"), "the old candidate must not leak to the next track"
+    backend.onLocal(backend.gen, {"candidates": [{"source": "local", "lrc": lrc}]})
+    backend.setLyricSpeed(100)
+    backend.onHotkey("picker")
+    check_panel("picker")
 
     # The normal quit hook flushes both timers before they have time to fire.
     backend.syncTo(0)

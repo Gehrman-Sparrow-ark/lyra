@@ -2,13 +2,14 @@
 """Lyrics widget for Windows.
 
 Same look and options as the Quickshell version: local .lrc folder first, then
-LRCLIB / Kugou / NetEase, a picker, click-a-line timing sync, saved offsets.
+LRCLIB / Kugou / NetEase, a picker, click-a-line timing sync, saved offsets and per-track lyric speeds.
 """
 import asyncio
 import bisect
 import ctypes
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -22,8 +23,10 @@ from pathlib import Path
 # Software rendering gives reliable per-pixel transparency on Windows.
 # Delete this line to try GPU rendering instead.
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+# Repaint the whole transparent window to avoid stale tiles after panel changes.
+os.environ.setdefault("QSG_SOFTWARE_RENDERER_FORCE_PARTIAL_UPDATES", "0")
 
-from PySide6.QtCore import QDir, QLockFile, QObject, QPoint, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QDir, QLockFile, QObject, QPoint, QRect, Property, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPixmap
 from PySide6.QtCore import Qt
 from PySide6.QtQml import QQmlApplicationEngine
@@ -33,6 +36,9 @@ APP_DIR = Path(__file__).resolve().parent
 LYR_DIR = Path.home() / "Music" / "Lyrics"
 LYRSEARCH = APP_DIR / "lyrsearch.py"
 DISPLAY_LEAD = 0.15
+NORMAL_LYRIC_SPEED = 100
+MIN_LYRIC_SPEED = 50
+MAX_LYRIC_SPEED = 200
 UNKNOWN_POSITION = -1.0  # Outside the range of a valid playback position.
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "lyrics-widget"
 STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,6 +93,31 @@ def parse_lrc(text):
     return out, off
 
 
+def positive_duration(value):
+    try:
+        duration = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return duration if math.isfinite(duration) and duration > 0.0 else 0.0
+
+
+def tagged_duration(lrc):
+    match = re.search(r"^\s*\[length:\s*([0-9:.]+)\s*\]", lrc, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        return 0.0
+    parts = match[1].split(":")
+    if len(parts) > 3 or any(not p.isdigit() for p in parts[:-1]):
+        return 0.0
+    seconds = positive_duration(parts[-1])
+    if seconds == 0 and not re.fullmatch(r"0+(?:\.0+)?", parts[-1]):
+        return 0.0
+    try:
+        return positive_duration(seconds + sum(int(part) * 60 ** power
+                                                for power, part in enumerate(reversed(parts[:-1]), 1)))
+    except (ValueError, OverflowError):
+        return 0.0
+
+
 def save_lrc(artist, title, off_ms, path, lrc):
     lrc = re.sub(r"^\[offset:[^\]]*\][ \t]*\r?\n?", "", lrc, flags=re.M | re.I)
     if off_ms:
@@ -111,6 +142,21 @@ def save_lrc(artist, title, off_ms, path, lrc):
     tmp = dest.parent / (dest.name + ".tmp")
     tmp.write_text(lrc, encoding="utf-8")
     os.replace(tmp, dest)
+
+
+def load_lyric_speeds():
+    try:
+        data = json.loads((STATE_DIR / "lyric-speeds.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                key: value for key, value in data.items()
+                if type(value) is int and MIN_LYRIC_SPEED <= value <= MAX_LYRIC_SPEED
+            }
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        log.warning("could not read lyric speeds", exc_info=True)
+    return {}
 
 
 def load_palette():
@@ -156,6 +202,8 @@ class Backend(QObject):
     linesChanged = Signal()
     idxChanged = Signal()
     offsetChanged = Signal()
+    lyricSpeedChanged = Signal()
+    speedEstimateChanged = Signal()
     srcLabelChanged = Signal()
     candsChanged = Signal()
     curIndexChanged = Signal()
@@ -176,6 +224,8 @@ class Backend(QObject):
     lines = Property("QVariantList", *_prop("lines"), notify=linesChanged)
     idx = Property(int, *_prop("idx"), notify=idxChanged)
     offset = Property(float, *_prop("offset"), notify=offsetChanged)
+    lyricSpeed = Property(int, *_prop("lyricSpeed"), notify=lyricSpeedChanged)
+    speedEstimate = Property("QVariantMap", *_prop("speedEstimate"), notify=speedEstimateChanged)
     srcLabel = Property(str, *_prop("srcLabel"), notify=srcLabelChanged)
     cands = Property("QVariantList", *_prop("cands"), notify=candsChanged)
     curIndex = Property(int, *_prop("curIndex"), notify=curIndexChanged)
@@ -193,6 +243,11 @@ class Backend(QObject):
         self._lines = []
         self._idx = -1
         self._offset = 0.0
+        self._lyricSpeed = NORMAL_LYRIC_SPEED
+        self.lyricSpeeds = load_lyric_speeds()
+        self._speedEstimate = self.emptyEstimate()
+        self.referenceDuration = 0.0
+        self.lastLyricTime = 0.0
         self._srcLabel = ""
         self._cands = []
         self._curIndex = -1
@@ -211,7 +266,7 @@ class Backend(QObject):
         self.posRef = 0.0
         self.positionKnown = False
         self.posAt = time.monotonic()
-        self.loadedKey = ""
+        self.loadedKey = None
         self.rawLrc = ""
         self.curPath = ""
         self.localRunning = False
@@ -246,16 +301,69 @@ class Backend(QObject):
     def curPos(self):
         return self.posRef + ((time.monotonic() - self.posAt) if self.playing else 0.0)
 
+    def lyricClock(self):
+        return (self.curPos() + DISPLAY_LEAD) * (self._lyricSpeed / 100.0)
+
+    def speedKey(self):
+        # Encode both fields separately: titles/artists can contain delimiters.
+        return json.dumps([self.lyrArtist, self.lyrTitle], ensure_ascii=False, separators=(",", ":"))
+
+    @Slot(int)
+    def setLyricSpeed(self, percent):
+        if not self._hasPlayer or not self.lyrTitle:
+            return
+        percent = max(MIN_LYRIC_SPEED, min(MAX_LYRIC_SPEED, percent))
+        if self._lyricSpeed == percent:
+            return
+        self.lyricSpeed = percent
+        self.tick()
+        key = self.speedKey()
+        if percent == NORMAL_LYRIC_SPEED:
+            self.lyricSpeeds.pop(key, None)
+        else:
+            self.lyricSpeeds[key] = percent
+        try:
+            dest = STATE_DIR / "lyric-speeds.json"
+            tmp = dest.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.lyricSpeeds, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, dest)
+        except OSError:
+            log.exception("saving lyric speed failed")
+
+    @staticmethod
+    def emptyEstimate():
+        return {"percent": 0, "lyric": 0.0, "song": 0.0, "approximate": False, "canApply": False}
+
+    def refreshSpeedEstimate(self):
+        song = positive_duration(self.length)
+        lyric = self.referenceDuration or self.lastLyricTime
+        if not self._hasPlayer or not song or not lyric:
+            self.speedEstimate = self.emptyEstimate()
+            return
+        ratio = (lyric / song) * 100.0
+        percent = math.floor(ratio + 0.5) if math.isfinite(ratio) and 0.5 < ratio <= 10000 else 0
+        self.speedEstimate = {
+            "percent": percent, "canApply": MIN_LYRIC_SPEED <= percent <= MAX_LYRIC_SPEED,
+            "lyric": lyric, "song": song, "approximate": not self.referenceDuration,
+        }
+
+    @Slot()
+    def useSpeedEstimate(self):
+        if self._speedEstimate["canApply"]:
+            self.setLyricSpeed(self._speedEstimate["percent"])
+
     def tick(self):
         if not self.times or not self.positionKnown:
             return
-        p = self.curPos() + DISPLAY_LEAD + self._offset
+        p = self.lyricClock() + self._offset
         # Exact click-to-sync can land one floating-point step before the line.
         self.idx = bisect.bisect_right(self.times, p + 1e-8) - 1
 
     # ---- media updates (from the poller thread) ----
     @Slot(bool, str, str, float, float, bool)
     def onMedia(self, has, title, artist, pos, length, playing):
+        had_player = self._hasPlayer
+        old_length = self.length
         self.hasPlayer = has
         changed = has and (title != self.title or artist != self.artist)
         self.positionKnown = has and pos >= 0.0
@@ -275,12 +383,14 @@ class Backend(QObject):
             self.fetchLyrics(False)
         elif self.positionKnown:
             self.tick()
+        if had_player != has or old_length != self.length:
+            self.refreshSpeedEstimate()
 
     # ---- searching ----
     def fetchLyrics(self, force, query=""):
         if not self.title:
             return
-        key = self.artist + "|" + self.title
+        key = (self.artist, self.title)
         if not force and key == self.loadedKey:
             return
         if not force:
@@ -295,6 +405,8 @@ class Backend(QObject):
         self.lines = []
         self.idx = -1
         self.times = []
+        self.referenceDuration = self.lastLyricTime = 0.0
+        self.refreshSpeedEstimate()
         self.localCands = []
         self.onlineCands = []
         self.cands = []
@@ -303,6 +415,7 @@ class Backend(QObject):
         self.curPath = ""
         self.srcLabel = ""
         self.offset = 0.0
+        self.lyricSpeed = self.lyricSpeeds.get(self.speedKey(), NORMAL_LYRIC_SPEED)
         self.localRunning = True
         self.onlineFinished = False
         self.onlineRunning = False
@@ -418,6 +531,10 @@ class Backend(QObject):
         self.times = [t for t, _ in parsed]
         self.lines = [{"t": t, "text": x} for t, x in parsed]
         self.rawLrc = cd["lrc"]
+        self.referenceDuration = tagged_duration(self.rawLrc) or positive_duration(cd.get("duration"))
+        timed_lines = [t for t, line in parsed if line and math.isfinite(t)]
+        self.lastLyricTime = timed_lines[-1] if timed_lines and timed_lines[-1] > timed_lines[0] else 0.0
+        self.refreshSpeedEstimate()
         self.curPath = cd.get("path") or ""
         self.offset = off_ms / 1000.0
         src = cd.get("source", "")
@@ -432,7 +549,12 @@ class Backend(QObject):
         if not self.rawLrc or not self.lyrTitle:
             return
         try:
-            save_lrc(self.lyrArtist, self.lyrTitle, int(round(self._offset * 1000)), self.curPath, self.rawLrc)
+            lrc = self.rawLrc
+            # Keep the provider's version duration when reloading a saved file.
+            if self.referenceDuration and not tagged_duration(lrc):
+                minutes, millis = divmod(round(self.referenceDuration * 1000), 60_000)
+                lrc = "[length:%02d:%06.3f]\n%s" % (minutes, millis / 1000, lrc)
+            save_lrc(self.lyrArtist, self.lyrTitle, int(round(self._offset * 1000)), self.curPath, lrc)
         except Exception:
             log.exception("saving lyrics failed")
 
@@ -471,12 +593,12 @@ class Backend(QObject):
     def syncTo(self, i):
         if not self.positionKnown or i < 0 or i >= len(self._lines):
             return
-        self.offset = self._lines[i]["t"] - (self.curPos() + DISPLAY_LEAD)
+        self.offset = self._lines[i]["t"] - self.lyricClock()
         self.idx = i
         self.saveTimer.start()
 
     def nudge(self, delta):
-        self.offset = round(self._offset + delta, 3)
+        self.offset = round(self._offset + delta * (self._lyricSpeed / 100.0), 3)
         self.saveTimer.start()
 
     def search(self, query):
@@ -533,14 +655,21 @@ class Backend(QObject):
     def searchText(self, query):
         self.search(query)
 
-    @Slot(int, int, result="QVariant")
-    def screenWorkArea(self, x, y):
-        screen = QApplication.screenAt(QPoint(x, y)) or QApplication.primaryScreen()
+    @Slot(int, int, int, int, result="QVariant")
+    def screenWorkArea(self, x, y, width, height):
+        rect = QRect(x, y, width, height)
+        screen = QApplication.screenAt(rect.center())
+        if screen is None:
+            def overlap(candidate):
+                shared = candidate.geometry().intersected(rect)
+                return shared.width() * shared.height()
+            screen = max(QApplication.screens(), key=overlap, default=None)
+            if screen is None or not overlap(screen):
+                screen = QApplication.primaryScreen()
         if screen is None:
             return {}
         area = screen.availableGeometry()
-        return {"top": area.y(), "height": area.height()}
-
+        return {"left": area.x(), "top": area.y(), "width": area.width(), "height": area.height()}
 
     @Slot(result="QVariant")
     def cursorPos(self):

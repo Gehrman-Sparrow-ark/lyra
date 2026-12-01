@@ -48,7 +48,10 @@ You can change them in the `HOTKEYS` table in `lyricswidget.py`.
 ## Using it
 
 - Drag the grip bar at the top to move it, and drag any corner to resize it.
-- Click the line being sung to fix the timing. The offset is saved in the `.lrc` file.
+- Click the line being sung to fix a constant timing offset. The offset is saved in the `.lrc` file.
+- If regular-version lyrics drift on a sped-up/nightcore or slowed upload, click the percentage at the top left. Try **125%** for sped-up (the lyrics advance faster), **75%** for slowed, or **100%** to reset. Fine-tune by 1% between 50% and 200%, then click the line being sung if a constant offset remains. This changes only lyric timing. The setting is saved by the artist and title reported by the player; two uploads with exactly the same metadata share the setting. Use 100% if the lyrics are already timed for your version.
+- **Estimated speed** divides the selected lyrics version's duration by the playing song's duration. For example, **4:00 ÷ 3:12 = 125%**. Press **Use 125%** to apply it, or adjust manually. If the lyrics have no duration metadata, the last timed lyric gives a rough estimate and may underestimate songs with an outro. If the player does not report a duration, or there are not enough timed lyrics, no estimate is shown. Compare the same edit of the song.
+- Only one panel opens at a time. The widget temporarily shrinks if the panel would run off the monitor's work area, then restores your previous size and position when you close it.
 - The list button opens the picker. Type artist and title in the search box, or click a result to use it. Your choice is saved to `Music\Lyrics`.
 - After a typed search an **Auto** button appears next to Search. Press it, or clear the box and press Enter, to go back to automatic matching. Reload and a new song also reset to automatic.
 - The reload button redoes the search. The Aa button opens the style panel (background colour, line colour, transparency, text size).
@@ -57,6 +60,7 @@ You can change them in the `HOTKEYS` table in `lyricswidget.py`.
 ## Files
 
 - Lyrics you pick or adjust: `%USERPROFILE%\Music\Lyrics`
+- Per-track lyric speeds: `%LOCALAPPDATA%\lyrics-widget\lyric-speeds.json`
 - Style settings: `%LOCALAPPDATA%\lyrics-widget\style.json`
 - Log: `%LOCALAPPDATA%\lyrics-widget\lyrics-widget.log`
 

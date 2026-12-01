@@ -6,14 +6,22 @@ Window {
 
     property int curW: 760
     property int curH: 150
-    property int shift: 0
     readonly property int minW: 420
-    readonly property int pillH: curH
-    readonly property int popupH: 300
+    property string activePanel: ""
+    property point compactPosition: Qt.point(0, 0)
+    property var panelArea: ({})
+    readonly property bool popupOpen: activePanel !== ""
+    readonly property bool pickerVisible: activePanel === "picker"
+    readonly property bool styleOpen: activePanel === "style"
+    readonly property bool speedOpen: activePanel === "speed"
+    readonly property int popupH: panelArea.height > 0
+        ? Math.min(300, Math.max(0, panelArea.height - gap - Math.min(90, Math.floor(panelArea.height / 3))))
+        : 300
+    readonly property int pillH: popupOpen && panelArea.height > 0
+        ? Math.min(curH, Math.max(1, panelArea.height - popupH - gap))
+        : curH
     readonly property int gap: 10
     readonly property var st: backend.style
-    property bool styleOpen: false
-    readonly property bool popupOpen: backend.pickerOpen || styleOpen
     readonly property var bgSwatches: ["", "#0B0B10", "#1B1410", "#16213E", "#1F2A1F", "#2B1B2E", "#3B1F1F", "#2B2B2B", "#FFFFFF"]
     readonly property var lineSwatches: ["", "#FFFFFF", "#E9D5BF", "#FFD166", "#FF8FA3", "#B39DDB", "#80DEEA", "#A5D6A7", "#FFAB91"]
     readonly property var sliderDefs: [
@@ -31,19 +39,56 @@ Window {
 
     function fmtDur(s) {
         if (!s) return "";
-        const m = Math.floor(s / 60);
-        const r = Math.round(s % 60);
+        const rounded = Math.round(s);
+        const m = Math.floor(rounded / 60);
+        const r = rounded % 60;
         return m + ":" + (r < 10 ? "0" : "") + r;
     }
 
-    function toggleStyle() {
-        // Set the replacement panel first so switching doesn't move the window twice.
-        styleOpen = !styleOpen;
-        if (styleOpen && backend.pickerOpen) backend.togglePicker();
+    function positionPanel() {
+        if (!popupOpen) return;
+        const area = panelArea;
+        const top = compactPosition.y + curH - pillH - gap - popupH;
+        win.x = area.width > 0
+            ? Math.max(area.left, Math.min(compactPosition.x, area.left + area.width - width))
+            : compactPosition.x;
+        win.y = area.height > 0
+            ? Math.max(area.top, Math.min(top, area.top + area.height - height))
+            : top;
     }
 
+    function setPanel(name) {
+        if (name === activePanel) return;
+        if (!popupOpen && name !== "") {
+            compactPosition = Qt.point(win.x, win.y);
+            panelArea = backend.screenWorkArea(win.x, win.y, win.width, win.pillH);
+        }
+        activePanel = name;
+        if (popupOpen) {
+            positionPanel();
+            // Changing the picker's focus flags can recreate the native window.
+            Qt.callLater(win.positionPanel);
+        } else {
+            win.x = compactPosition.x;
+            win.y = compactPosition.y;
+        }
+    }
+
+    function togglePanel(name) {
+        setPanel(activePanel === name ? "" : name);
+        if (backend.pickerOpen) backend.togglePicker();
+    }
+
+    function closePanels() {
+        setPanel("");
+        if (backend.pickerOpen) backend.togglePicker();
+    }
+
+    function toggleStyle() { togglePanel("style"); }
+    function toggleSpeed() { togglePanel("speed"); }
+
     function activatePicker() {
-        if (visible && backend.pickerOpen) {
+        if (visible && pickerVisible) {
             searchInput.forceActiveFocus(Qt.OtherFocusReason);
             requestActivate();
         }
@@ -56,46 +101,32 @@ Window {
 
     title: "Lyrics"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-           | (backend.pickerOpen ? 0 : Qt.WindowDoesNotAcceptFocus)
+           | (pickerVisible ? 0 : Qt.WindowDoesNotAcceptFocus)
     color: "transparent"
     visible: backend.shown && backend.hasPlayer
-    onVisibleChanged: if (visible && backend.pickerOpen) Qt.callLater(win.activatePicker)
-    width: curW
-    height: curH + (popupOpen ? gap + popupH : 0)
+    onVisibleChanged: if (visible && pickerVisible) Qt.callLater(win.activatePicker)
+    width: popupOpen && panelArea.width > 0 ? Math.min(curW, panelArea.width) : curW
+    height: pillH + (popupOpen ? gap + popupH : 0)
     x: (Screen.width - width) / 2
     y: Screen.desktopAvailableHeight - height - 60
-
-    onPopupOpenChanged: {
-        const extra = win.gap + win.popupH;
-        if (popupOpen) {
-            // Select the display containing the compact pill, not the expanded window.
-            const area = backend.screenWorkArea(
-                Math.round(win.x + win.width / 2), Math.round(win.y + win.pillH / 2));
-            const desiredTop = win.y - extra;
-            const fullHeight = win.pillH + extra;
-            const ny = area.height > 0
-                ? Math.max(area.top, Math.min(desiredTop, area.top + area.height - fullHeight))
-                : desiredTop;
-            win.shift = win.y - ny;
-            win.y = ny;
-        } else {
-            win.y = win.y + win.shift;
-            win.shift = 0;
-        }
-    }
+    onCurHChanged: if (popupOpen) Qt.callLater(win.positionPanel)
+    onCurWChanged: if (popupOpen) Qt.callLater(win.positionPanel)
 
     Component.onCompleted: applySavedSize()
 
     Connections {
         target: backend
+        function onShownChanged() { if (!backend.shown) win.closePanels(); }
+        function onHasPlayerChanged() { if (!backend.hasPlayer) win.closePanels(); }
         function onStyleChanged() { win.applySavedSize(); }
         function onPickerOpenChanged() {
             if (backend.pickerOpen) {
-                win.styleOpen = false;
+                win.setPanel("picker");
                 searchInput.text = backend.searchQuery;
                 Qt.callLater(win.activatePicker);
             } else {
                 searchInput.focus = false;
+                if (win.pickerVisible) win.setPanel("");
             }
         }
         function onSearchQueryChanged() {
@@ -272,6 +303,7 @@ Window {
 
             MouseArea {
                 id: dragArea
+                enabled: !win.popupOpen
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
@@ -289,6 +321,36 @@ Window {
                     win.x = wx + p.x - px;
                     win.y = wy + p.y - py;
                 }
+            }
+        }
+
+        Rectangle {
+            id: speedBtn
+            objectName: "lyricsSpeedButton"
+            x: 16
+            y: 6
+            width: 58
+            height: 28
+            radius: 8
+            color: Qt.alpha(win.lineHi(), speedArea.containsMouse || win.speedOpen ? 0.15 : 0)
+            Accessible.role: Accessible.Button
+            Accessible.name: "Lyric speed: " + backend.lyricSpeed + " percent"
+            Accessible.onPressAction: win.toggleSpeed()
+
+            Text {
+                anchors.centerIn: parent
+                text: backend.lyricSpeed + "%"
+                font.pixelSize: 13
+                font.bold: backend.lyricSpeed !== 100
+                color: Qt.alpha(win.lineHi(), backend.lyricSpeed === 100 ? 0.75 : 1.0)
+            }
+
+            MouseArea {
+                id: speedArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: win.toggleSpeed()
             }
         }
 
@@ -319,6 +381,7 @@ Window {
 
         Item {
             id: listBtn
+            objectName: "lyricsPickerButton"
             width: 32
             height: 28
             anchors.top: parent.top
@@ -371,6 +434,7 @@ Window {
 
         Item {
             id: styleBtn
+            objectName: "lyricsStyleButton"
             width: 36
             height: 28
             anchors.top: parent.top
@@ -410,8 +474,9 @@ Window {
 
         Item {
             id: pickerView
+            objectName: "lyricsPickerPanel"
             anchors.fill: parent
-            visible: backend.pickerOpen
+            visible: win.pickerVisible
 
             function submit() {
                 backend.searchText(searchInput.text);
@@ -422,6 +487,8 @@ Window {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.margins: 16
+                width: parent.width - 64
+                elide: Text.ElideRight
                 text: "Choose lyrics (your pick is saved to Music\\Lyrics)"
                 font.pixelSize: 14
                 color: Qt.alpha(win.c("on_surface", "#E9D5BF"), 0.7)
@@ -623,9 +690,177 @@ Window {
         }
 
         Item {
-            id: styleView
+            id: speedView
+            objectName: "lyricsSpeedPanel"
             anchors.fill: parent
-            visible: win.styleOpen && !backend.pickerOpen
+            visible: win.speedOpen
+
+            Flickable {
+                id: speedScroller
+                anchors.fill: parent
+                anchors.margins: 14
+                clip: true
+                contentWidth: width
+                contentHeight: speedDetails.implicitHeight + 8
+                boundsBehavior: Flickable.StopAtBounds
+                onVisibleChanged: if (visible) contentY = 0
+            }
+
+            Column {
+                id: speedDetails
+                parent: speedScroller.contentItem
+                width: parent.width
+                y: 4
+                spacing: 14
+
+                Text {
+                    width: parent.width - 34
+                    text: "Lyric speed · " + backend.lyricSpeed + "%"
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: win.lineHi()
+                }
+
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "Adjusts lyrics for this track only. It does not change audio playback."
+                    font.pixelSize: 14
+                    color: win.lineDim()
+                }
+
+                Row {
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { label: "−1%", delta: -1, id: "lyricSpeedDown" },
+                            { label: "75%", value: 75, id: "lyricSpeedSlowed" },
+                            { label: "100%", value: 100, id: "lyricSpeedReset" },
+                            { label: "125%", value: 125, id: "lyricSpeedFaster" },
+                            { label: "+1%", delta: 1, id: "lyricSpeedUp" }
+                        ]
+                        delegate: Rectangle {
+                            objectName: modelData.id
+                            width: Math.min(60, Math.max(1, Math.floor((speedDetails.width - 24) / 5)))
+                            height: 34
+                            radius: 8
+                            color: Qt.alpha(win.lineHi(), rateArea.containsMouse || backend.lyricSpeed === modelData.value ? 0.22 : 0.09)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.label
+                            Accessible.onPressAction: changeRate()
+
+                            function changeRate() {
+                                backend.setLyricSpeed(modelData.value === undefined
+                                                      ? backend.lyricSpeed + modelData.delta : modelData.value);
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                color: win.lineHi()
+                                font.pixelSize: 14
+                            }
+                            MouseArea {
+                                id: rateArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: parent.changeRate()
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    objectName: "lyricSpeedEstimate"
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: backend.speedEstimate.percent > 0
+                        ? "Estimated speed: " + backend.speedEstimate.percent + "% (" +
+                          win.fmtDur(backend.speedEstimate.lyric) +
+                          (backend.speedEstimate.approximate ? " last lyric" : " lyrics version") +
+                          " ÷ " + win.fmtDur(backend.speedEstimate.song) + " song)."
+                        : "Estimate unavailable: needs timed lyrics and a song duration from the player."
+                    color: win.lineHi()
+                    font.pixelSize: 14
+                    font.bold: true
+                }
+
+                Rectangle {
+                    objectName: "lyricSpeedUseEstimate"
+                    readonly property bool usable: backend.speedEstimate.canApply
+                    visible: usable && backend.lyricSpeed !== backend.speedEstimate.percent
+                    width: label.implicitWidth + 24
+                    height: 30
+                    radius: 8
+                    color: Qt.alpha(win.lineHi(), useArea.containsMouse ? 0.22 : 0.11)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: label.text
+                    Accessible.onPressAction: backend.useSpeedEstimate()
+
+                    Text {
+                        id: label
+                        anchors.centerIn: parent
+                        text: "Use " + backend.speedEstimate.percent + "%"
+                        color: win.lineHi()
+                        font.pixelSize: 14
+                    }
+                    MouseArea {
+                        id: useArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.useSpeedEstimate()
+                    }
+                }
+
+                Text {
+                    visible: backend.speedEstimate.percent > 0
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: backend.speedEstimate.approximate
+                        ? "Rough estimate from the last timed line; outros can throw it off."
+                        : "Compare the same edit of the song; intros, outros and remixes can throw it off."
+                    color: win.lineDim()
+                    font.pixelSize: 13
+                }
+
+                Text {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "Below 100% is slower. Above 100% is faster. If all lines are equally early or late after adjusting the speed, click the line being sung to sync it."
+                    color: win.lineDim()
+                    font.pixelSize: 14
+                }
+            }
+
+            Text {
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 10
+                width: 28
+                height: 28
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: "✕"
+                color: win.lineHi()
+                font.pixelSize: 15
+                Accessible.role: Accessible.Button
+                Accessible.name: "Close lyric speed"
+                Accessible.onPressAction: win.toggleSpeed()
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.toggleSpeed()
+                }
+            }
+        }
+
+        Item {
+            id: styleView
+            objectName: "lyricsStylePanel"
+            anchors.fill: parent
+            visible: win.styleOpen
 
             Text {
                 id: styleTitle
@@ -656,17 +891,31 @@ Window {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: win.styleOpen = false
+                    onClicked: win.toggleStyle()
                 }
             }
 
-            Column {
+            Flickable {
+                id: styleScroller
                 anchors.top: styleTitle.bottom
                 anchors.topMargin: 14
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.bottom: parent.bottom
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
+                anchors.bottomMargin: 10
+                clip: true
+                contentWidth: width
+                contentHeight: styleDetails.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                onVisibleChanged: if (visible) contentY = 0
+            }
+
+            Column {
+                id: styleDetails
+                parent: styleScroller.contentItem
+                width: parent.width
                 spacing: 14
 
                 Item {
