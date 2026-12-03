@@ -24,6 +24,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 
 /** Everything the card needs to draw one frame. */
 class CardState(
@@ -35,7 +37,8 @@ class CardState(
     val status: String,
     val playing: Boolean,
     val pos: Double,
-    val length: Double
+    val length: Double,
+    val canOpenPlayer: Boolean = false
 )
 
 /** Thin seek bar, drawn by hand so it matches the card colours. */
@@ -86,6 +89,19 @@ class SeekBarView(ctx: Context) : View(ctx) {
  */
 class LyricsCard(ctx: Context) : LinearLayout(ctx) {
     var onPicker: (() -> Unit)? = null
+    var onOpenApp: (() -> Unit)? = null
+        set(value) {
+            field = value
+            if (value == null) {
+                ViewCompat.removeAccessibilityAction(this, AccessibilityActionCompat.ACTION_CLICK.id)
+            } else {
+                ViewCompat.replaceAccessibilityAction(this, AccessibilityActionCompat.ACTION_CLICK, "Open Lyrics Widget") { _, _ ->
+                    value()
+                    true
+                }
+            }
+        }
+    var onOpenPlayer: (() -> Unit)? = null
     var onReload: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
     var onSync: ((Int) -> Unit)? = null
@@ -100,6 +116,8 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
     private var last: CardState? = null
     private var ink = Color.WHITE
     private var bgDrawable = GradientDrawable()
+    private var gripDrawable: GradientDrawable? = null
+    private val iconButtons = mutableListOf<ImageView>()
     private var lyricsBox: LyricsWaveView? = null
     private var artView: ImageView? = null
     private var titleView: TextView? = null
@@ -112,13 +130,16 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
     private var artShown: Bitmap? = null
     private var artDirty = true
     private var bgArt: Bitmap? = null
-    private var bgDirty = true
     private var downX = 0f
     private val seekHandler: (Float) -> Unit = { f -> onSeek?.invoke(f) }
     private var downY = 0f
     private var dragCandidate = false
     private var movingCard = false
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val configuration = ViewConfiguration.get(context)
+    private val touchSlop = configuration.scaledTouchSlop
+    private val freeAreaTap = FreeAreaTap(ViewConfiguration.getDoubleTapTimeout(), configuration.scaledDoubleTapSlop)
+    private var ownDown = false
+    private var tapCandidate = false
     private var lastPlaying: Boolean? = null
 
     private fun d(v: Number): Int = context.dp(v)
@@ -128,25 +149,22 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
     }
 
     // ---- colours ----
-    private fun inkColor(): Int {
-        if (Prefs.line.isNotEmpty()) return parseColorOr(Prefs.line, Color.WHITE)
-        if (Prefs.bg == "art") return Color.WHITE
-        val bg = parseColorOr(Prefs.bg, Color.BLACK)
-        return if (luminance(bg) > 0.6) 0xFF1B1410.toInt() else Color.WHITE
-    }
-
-    private fun bgBase(art: Bitmap?): Int {
-        if (Prefs.bg != "art") return parseColorOr(Prefs.bg, Color.BLACK)
-        if (art == null) return 0xFF1B1410.toInt()
-        return try {
-            val px = Bitmap.createScaledBitmap(art, 1, 1, true).getPixel(0, 0)
-            val hsv = FloatArray(3)
-            Color.colorToHSV(px, hsv)
-            hsv[1] = hsv[1].coerceAtMost(0.7f)
-            hsv[2] = (hsv[2] * 0.4f).coerceIn(0.08f, 0.3f)
-            Color.HSVToColor(hsv)
-        } catch (e: Exception) {
-            0xFF1B1410.toInt()
+    private fun recolor(colors: WidgetColors) {
+        bgDrawable.setColor(colors.background.withAlpha(Prefs.bgOpacity / 100f))
+        if (ink == colors.ink) return
+        ink = colors.ink
+        gripDrawable?.setColor(ink.withAlpha(0.3f))
+        titleView?.setTextColor(ink)
+        artistView?.setTextColor(ink.withAlpha(0.65f))
+        timeLeft?.setTextColor(ink.withAlpha(0.65f))
+        timeRight?.setTextColor(ink.withAlpha(0.65f))
+        (artView?.background as? GradientDrawable)?.setColor(ink.withAlpha(0.12f))
+        if (artShown == null) artView?.setColorFilter(ink.withAlpha(0.6f))
+        seek?.let { it.ink = ink; it.invalidate() }
+        lyricsBox?.setInk(ink)
+        for (button in iconButtons) {
+            button.setColorFilter(ink.withAlpha(0.75f))
+            (button.background as? RippleDrawable)?.setColor(ColorStateList.valueOf(ink.withAlpha(0.2f)))
         }
     }
 
@@ -159,19 +177,26 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
             background = RippleDrawable(ColorStateList.valueOf(ink.withAlpha(0.2f)), null, null)
             layoutParams = LinearLayout.LayoutParams(size, size)
             setOnClickListener { onClick() }
+            iconButtons.add(this)
         }
 
     fun rebuild() {
         removeAllViews()
+        iconButtons.clear()
+        freeAreaTap.reset()
         lastPlaying = null
         orientation = VERTICAL
         val scale = Prefs.textScale / 100f
-        ink = inkColor()
+        val colors = widgetColors(last?.art)
+        ink = colors.ink
 
-        bgDrawable = GradientDrawable().apply { cornerRadius = d(Prefs.radius).toFloat() }
+        bgDrawable = GradientDrawable().apply {
+            cornerRadius = d(Prefs.radius).toFloat()
+            setColor(colors.background.withAlpha(Prefs.bgOpacity / 100f))
+        }
         background = bgDrawable
         clipToOutline = true
-        bgDirty = true
+        bgArt = last?.art
         artDirty = true
 
         // Drag zone: grip bar + header. Dragging anywhere here moves the card.
@@ -181,6 +206,7 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
             background = GradientDrawable().apply {
                 cornerRadius = 100f
                 setColor(ink.withAlpha(0.3f))
+                gripDrawable = this
             }
         }
         gripWrap.addView(
@@ -208,6 +234,8 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
                 }
                 clipToOutline = true
                 background = GradientDrawable().apply { setColor(ink.withAlpha(0.12f)) }
+                setOnClickListener { onOpenPlayer?.invoke() }
+                isClickable = false
             }
             header.addView(iv, LinearLayout.LayoutParams(d(40), d(40)).apply { marginEnd = d(10) })
             artView = iv
@@ -347,16 +375,52 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
         return false
     }
 
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) ownDown = false
+        val handled = super.dispatchTouchEvent(e)
+        // If a child (cover, action button, seek bar or lyric) owned this press, don't count it.
+        if ((e.actionMasked == MotionEvent.ACTION_DOWN && !ownDown) ||
+            e.actionMasked == MotionEvent.ACTION_CANCEL || e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            freeAreaTap.reset()
+        }
+        return handled
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (onDrag == null) return super.onTouchEvent(e) // settings preview
+        if (onDrag == null && onOpenApp == null) return super.onTouchEvent(e) // settings preview
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                ownDown = true
                 startGesture(e)
-                return dragCandidate
+                tapCandidate = onOpenApp != null
+                return dragCandidate || tapCandidate
             }
-            MotionEvent.ACTION_MOVE -> moveGesture(e)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> endGesture()
+            MotionEvent.ACTION_MOVE -> {
+                val dx = e.rawX - downX
+                val dy = e.rawY - downY
+                if (dx * dx + dy * dy > touchSlop.toFloat() * touchSlop || e.pointerCount != 1) {
+                    tapCandidate = false
+                    freeAreaTap.reset()
+                }
+                moveGesture(e)
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = e.rawX - downX
+                val dy = e.rawY - downY
+                val shortMovement = dx * dx + dy * dy <= touchSlop.toFloat() * touchSlop
+                val isTap = tapCandidate && !movingCard && shortMovement
+                val open = isTap && freeAreaTap.onTap(e.downTime, e.eventTime, downX, downY)
+                if (!isTap) freeAreaTap.reset()
+                tapCandidate = false
+                endGesture()
+                if (open) onOpenApp?.invoke()
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                tapCandidate = false
+                freeAreaTap.reset()
+                endGesture()
+            }
         }
         return true
     }
@@ -365,10 +429,9 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
     fun render(s: CardState) {
         last = s
 
-        if (bgDirty || s.art !== bgArt) {
-            bgDirty = false
+        if (s.art !== bgArt) {
             bgArt = s.art
-            bgDrawable.setColor(bgBase(s.art).withAlpha(Prefs.bgOpacity / 100f))
+            recolor(widgetColors(s.art))
         }
 
         val title = s.title.ifEmpty { "Nothing playing" }
@@ -376,6 +439,13 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
         artistView?.let { if (it.text != s.artist) it.text = s.artist }
 
         val iv = artView
+        iv?.let {
+            val clickable = onOpenPlayer != null && s.canOpenPlayer
+            if (it.isClickable != clickable) it.isClickable = clickable
+            if (it.isFocusable != clickable) it.isFocusable = clickable
+            val label = if (clickable) "Open music player" else null
+            if (it.contentDescription != label) it.contentDescription = label
+        }
         if (iv != null && (artDirty || s.art !== artShown)) {
             artDirty = false
             artShown = s.art

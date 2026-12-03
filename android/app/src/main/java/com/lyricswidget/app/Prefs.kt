@@ -33,6 +33,11 @@ object Prefs {
     fun init(ctx: Context) {
         if (!::sp.isInitialized) {
             sp = ctx.applicationContext.getSharedPreferences("lyrics_widget", Context.MODE_PRIVATE)
+            if (sp.getString("bg", null) == "art") {
+                val edit = sp.edit().putString("bg", "#000000")
+                if (!sp.contains("coverColors")) edit.putBoolean("coverColors", true)
+                edit.apply()
+            }
         }
     }
 
@@ -40,10 +45,15 @@ object Prefs {
     var dismissed by BoolP("dismissed", false)
     var showLockLyrics by BoolP("showLockLyrics", false)
 
-    // Colours: "#RRGGBB", or for bg the special value "art" (tinted from the album cover).
+    // Manual background stays saved while cover colours are enabled.
     // line "" means automatic (light on dark, dark on light).
     var bg by StrP("bg", "#000000")
     var line by StrP("line", "")
+    var coverColors by BoolP("coverColors", false)
+
+    // Settings app only. The floating card and picker keep their own colours.
+    var appAccent by StrP("appAccent", "wallpaper")
+    var appMode by StrP("appMode", "system")
 
     var bgOpacity by IntP("bgOpacity", 92)      // percent
     var textScale by IntP("textScale", 100)     // percent

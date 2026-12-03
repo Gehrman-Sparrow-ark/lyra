@@ -1,10 +1,11 @@
 package com.lyricswidget.app
 
+import android.app.ActivityOptions
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -12,6 +13,7 @@ import android.provider.Settings
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Toast
 import kotlin.math.roundToInt
 
 /** Shows the lyrics card as a floating window pinned near the top of the screen. */
@@ -82,7 +84,7 @@ class OverlayController(private val ctx: Context) {
         )
         if (!eligible || !Prefs.showLockLyrics) lockLyrics.clear()
         else if (render) lockLyrics.update(cardState())
-        if (eligible && !s.appVisible) {
+        if (eligible && !s.appVisible && !s.pickerOpen) {
             val wasAttached = card != null
             attach()
             if (render || !wasAttached) card?.render(cardState())
@@ -94,7 +96,10 @@ class OverlayController(private val ctx: Context) {
     private fun cardState(): CardState {
         val s = LyricsStore
         return if (s.hasPlayer || (!s.playbackActive && s.title.isNotBlank())) {
-            CardState(s.title, s.artist, s.art, s.lines, s.idx, s.status, s.playing, s.curPos(), s.length)
+            CardState(
+                s.title, s.artist, s.art, s.lines, s.idx, s.status, s.playing, s.curPos(), s.length,
+                canOpenPlayer = s.mediaController != null
+            )
         } else {
             val status = when {
                 s.starting -> "Playback is starting…"
@@ -119,10 +124,11 @@ class OverlayController(private val ctx: Context) {
     private fun attach() {
         if (card != null) return
         val c = LyricsCard(themed)
-        c.onPicker = {
-            val i = Intent(ctx, PickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try { ctx.startActivity(i) } catch (e: Exception) { }
+        c.onPicker = { launch(Intent(ctx, PickerActivity::class.java)) }
+        c.onOpenApp = {
+            launch(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
+        c.onOpenPlayer = { openPlayer() }
         c.onReload = { LyricsStore.reload() }
         c.onClose = {
             visibility.reset()
@@ -176,6 +182,40 @@ class OverlayController(private val ctx: Context) {
             card = null
             lp = null
         }
+    }
+
+    private fun launch(intent: Intent): Boolean = runCatching {
+        ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
+    private fun openPlayer() {
+        val controller = LyricsStore.mediaController ?: return
+        val playerPackage = controller.packageName
+        val options = if (Build.VERSION.SDK_INT >= 34) {
+            // This only runs after a tap on the cover of our visible overlay.
+            ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            ).toBundle()
+        } else null
+        val sessionActivity = runCatching { controller.sessionActivity }.getOrNull()
+        if (sessionActivity != null && sessionActivity.creatorPackage == playerPackage &&
+            (Build.VERSION.SDK_INT < 31 || sessionActivity.isActivity) &&
+            runCatching { ctx.startIntentSender(sessionActivity.intentSender, null, 0, 0, 0, options) }.isSuccess) {
+            return
+        }
+        // Some players don't publish a session activity. Android 13+ offers a launcher IntentSender
+        // that doesn't require enumerating installed packages.
+        if (Build.VERSION.SDK_INT >= 33 && runCatching {
+                val sender = ctx.packageManager.getLaunchIntentSenderForPackage(playerPackage)
+                ctx.startIntentSender(sender, null, 0, 0, 0, options)
+            }.isSuccess
+        ) return
+        if (launch(Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(playerPackage)
+            addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        })) return
+        Toast.makeText(ctx, "Couldn't open this music player", Toast.LENGTH_SHORT).show()
     }
 
     private fun detach() {

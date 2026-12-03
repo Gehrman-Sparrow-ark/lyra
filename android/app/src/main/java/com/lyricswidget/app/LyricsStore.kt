@@ -1,6 +1,7 @@
 package com.lyricswidget.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.media.session.MediaController
 import android.os.Handler
@@ -18,6 +19,7 @@ object LyricsStore {
     private lateinit var dir: File
     private lateinit var searcher: Searcher
     private lateinit var recent: RecentLyricsCache
+    private lateinit var speedPrefs: SharedPreferences
     private val main = Handler(Looper.getMainLooper())
     private val listeners = LinkedHashSet<() -> Unit>()
 
@@ -32,7 +34,9 @@ object LyricsStore {
     val playbackActive: Boolean get() = playing || starting
     var length = 0.0
     var positionKnown = false
-    var transport: MediaController.TransportControls? = null
+    var mediaController: MediaController? = null
+        internal set
+    val transport: MediaController.TransportControls? get() = mediaController?.transportControls
     private var posRef = 0.0
     private var posAt = SystemClock.elapsedRealtime()
     private var speed = 1.0
@@ -41,6 +45,14 @@ object LyricsStore {
     var lines: List<Line> = emptyList()
     var idx = -1
     var offset = 0.0
+    var lyricSpeed = NORMAL_LYRIC_SPEED
+        private set
+    private var referenceDuration = 0.0
+    private var lastLyricTime = 0.0
+    private var speedPlayer = ""
+    val speedEstimate: LyricSpeedEstimate? get() = if (hasPlayer) {
+        makeLyricSpeedEstimate(referenceDuration, lastLyricTime, length)
+    } else null
     var status = ""
     var srcLabel = ""
     var cands: List<Cand> = emptyList()
@@ -71,6 +83,7 @@ object LyricsStore {
         dir = File(ctx.applicationContext.filesDir, "lyrics").apply { mkdirs() }
         searcher = Searcher(dir)
         recent = RecentLyricsCache(ctx.applicationContext)
+        speedPrefs = ctx.applicationContext.getSharedPreferences("lyric-speeds", Context.MODE_PRIVATE)
     }
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
@@ -87,10 +100,37 @@ object LyricsStore {
         return if (length > 0.0) minOf(p, length) else p
     }
 
+    private fun currentLyricTime(): Double = lyricClock(curPos(), LEAD, lyricSpeed)
+
+    // Keep YMusic's version of a title independent of the same recording in another player.
+    // Length-prefix the strings so punctuation and delimiters can't collide.
+    private fun speedKey(): String = "${speedPlayer.length}:$speedPlayer${lyrArtist.length}:$lyrArtist$lyrTitle"
+
+    private fun readLyricSpeed() {
+        lyricSpeed = speedPrefs.getInt(speedKey(), NORMAL_LYRIC_SPEED)
+            .coerceIn(MIN_LYRIC_SPEED, MAX_LYRIC_SPEED)
+    }
+
+    fun setLyricSpeed(percent: Int) {
+        if (!hasPlayer || lyrTitle.isEmpty()) return
+        val selected = percent.coerceIn(MIN_LYRIC_SPEED, MAX_LYRIC_SPEED)
+        if (lyricSpeed == selected) return
+        lyricSpeed = selected
+        speedPrefs.edit().apply {
+            if (selected == NORMAL_LYRIC_SPEED) remove(speedKey()) else putInt(speedKey(), selected)
+        }.apply()
+        tick()
+        changed()
+    }
+
+    fun useSpeedEstimate() {
+        speedEstimate?.takeIf { it.canApply }?.let { setLyricSpeed(it.percent) }
+    }
+
     /** Updates [idx] from the playback position. Returns true if the current line changed. */
     fun tick(): Boolean {
         if (lines.isEmpty() || !positionKnown) return false
-        val p = curPos() + LEAD + offset + 1e-8
+        val p = currentLyricTime() + offset + 1e-8
         var lo = 0
         var hi = lines.size
         while (lo < hi) {
@@ -119,13 +159,19 @@ object LyricsStore {
         pos: Double, known: Boolean, isPlaying: Boolean, spd: Double, isStarting: Boolean
     ) {
         val trackChanged = has && (t != title || a != artist)
+        val player = mediaController?.packageName.orEmpty()
+        val playerChanged = has && player != speedPlayer
+        if (playerChanged) {
+            speedPlayer = player
+            if (!trackChanged) readLyricSpeed()
+        }
         hasPlayer = has
         if (has) art = bmp
         val previousPosition = curPos()
         positionKnown = known
         if (known) posRef = pos else if (trackChanged) posRef = 0.0 else posRef = previousPosition
         posAt = SystemClock.elapsedRealtime()
-        if (trackChanged || len > 0.0) length = len
+        if (trackChanged || playerChanged || len > 0.0) length = len.coerceAtLeast(0.0)
         speed = spd
         playing = isPlaying
         starting = isStarting
@@ -148,6 +194,7 @@ object LyricsStore {
         customQuery = query
         lyrArtist = artist
         lyrTitle = title
+        readLyricSpeed()
         loadedKey = k
         gen++
         val g = gen
@@ -159,6 +206,8 @@ object LyricsStore {
         cands = emptyList()
         curIndex = -1
         rawLrc = ""
+        referenceDuration = 0.0
+        lastLyricTime = 0.0
         curPath = ""
         srcLabel = ""
         offset = 0.0
@@ -255,7 +304,11 @@ object LyricsStore {
                     else -> "no lyrics found, tap ↻ to retry"
                 }
             } else if (customQuery.isEmpty() && cands[0].score >= 0.55) {
-                if (applyCandidate(0, false)) recent.put(lyrTitle, lyrArtist, cands[0])
+                if (applyCandidate(0, false)) {
+                    val picked = cands[0]
+                    recent.put(lyrTitle, lyrArtist, Cand(picked.source, picked.artist, picked.title,
+                        picked.album, picked.duration, picked.score, withReferenceDuration(picked.lrc), picked.path))
+                }
             } else {
                 status = "${cands.size} possible matches, tap ☰ to choose"
             }
@@ -275,6 +328,9 @@ object LyricsStore {
         curIndex = i
         lines = parsed
         rawLrc = cd.lrc
+        referenceDuration = lyricDurationTag(rawLrc).takeIf { it > 0.0 } ?: positiveDuration(cd.duration)
+        val timed = parsed.filter { it.text.isNotBlank() && it.t.isFinite() }
+        lastLyricTime = if (timed.size > 1 && timed.last().t > timed.first().t) timed.last().t else 0.0
         curPath = cd.path
         offset = offMs / 1000.0
         srcLabel = if (cd.source == "local") "local" else "${cd.source} · ${Math.round(cd.score * 100)}%"
@@ -300,10 +356,17 @@ object LyricsStore {
         }
     }
 
+    private fun withReferenceDuration(lrc: String): String {
+        if (referenceDuration <= 0.0 || lyricDurationTag(lrc) > 0.0) return lrc
+        // Seconds are valid LRC length metadata and don't round across a minute boundary.
+        val seconds = "%.3f".format(java.util.Locale.ROOT, referenceDuration)
+        return "[length:$seconds]\n$lrc"
+    }
+
     private fun saveCurrent() {
         savePending = false
         if (rawLrc.isEmpty() || lyrTitle.isEmpty()) return
-        val text = Lrc.withOffset(rawLrc, Math.round(offset * 1000).toInt())
+        val text = Lrc.withOffset(withReferenceDuration(rawLrc), Math.round(offset * 1000).toInt())
         val keep = curPath.isNotEmpty() && File(curPath).parentFile?.canonicalPath == dir.canonicalPath
         val dest = if (keep) File(curPath) else File(dir, Lrc.safeName(lyrArtist, lyrTitle) + ".lrc")
         curPath = dest.absolutePath
@@ -339,7 +402,7 @@ object LyricsStore {
 
     fun syncTo(i: Int) {
         if (!positionKnown || i !in lines.indices) return
-        offset = lines[i].t - (curPos() + LEAD)
+        offset = lines[i].t - currentLyricTime()
         idx = i
         scheduleSave()
         changed()

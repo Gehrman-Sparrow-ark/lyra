@@ -19,7 +19,7 @@ import kotlin.math.roundToInt
 /** Moves stable lyric rows through a clipped viewport instead of replacing their text mid-scroll. */
 internal class LyricsWaveView(
     context: Context,
-    private val ink: Int,
+    ink: Int,
     textScale: Float,
     visibleLines: Int,
     alignLeft: Boolean,
@@ -67,6 +67,8 @@ internal class LyricsWaveView(
         clipChildren = true
         clipToPadding = true
     }
+
+    fun setInk(color: Int) { rows.forEach { it.view.setTextColor(color) } }
 
     fun render(newLines: List<Line>, index: Int, newStatus: String) {
         val next = if (index in newLines.indices) index else -1

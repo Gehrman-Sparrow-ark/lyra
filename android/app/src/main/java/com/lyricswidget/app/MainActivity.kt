@@ -3,6 +3,7 @@ package com.lyricswidget.app
 import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -29,6 +30,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /** The settings screen: every customization is here, with a live preview on top. */
@@ -39,6 +41,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var preview: LyricsCard
     private var nowText: TextView? = null
     private var offsetText: TextView? = null
+    private var speedButton: MaterialButton? = null
+    private var previewArt: Bitmap? = null
+    private var initialScrollY: Int? = null
+    private var speedDialog: androidx.appcompat.app.AlertDialog? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshPreview() }
     private val storeListener: () -> Unit = { updateNow() }
@@ -77,8 +83,15 @@ class MainActivity : AppCompatActivity() {
     private val cCard get() = themeColor(com.google.android.material.R.attr.colorSurfaceContainer)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         Prefs.init(this)
+        val palette = when (Prefs.appAccent) {
+            "ocean" -> R.style.AppAccent_Ocean
+            "forest" -> R.style.AppAccent_Forest
+            "lavender" -> R.style.AppAccent_Lavender
+            else -> 0
+        }
+        if (palette != 0) theme.applyStyle(palette, true)
+        super.onCreate(savedInstanceState)
         LyricsStore.init(this)
 
         val root = LinearLayout(this).apply {
@@ -106,6 +119,12 @@ class MainActivity : AppCompatActivity() {
 
         buildContent()
         refreshPreview()
+        initialScrollY = savedInstanceState?.getInt("settingsScroll")
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("settingsScroll", scroll.scrollY)
     }
 
     override fun onResume() {
@@ -115,13 +134,15 @@ class MainActivity : AppCompatActivity() {
         LyricsStore.addListener(storeListener)
         LyricsService.reconnect(this)
         LyricsService.instance?.refresh()
-        val y = scroll.scrollY
+        val y = initialScrollY ?: scroll.scrollY
+        initialScrollY = null
         buildContent()
         scroll.post { scroll.scrollTo(0, y) }
         refreshPreview()
     }
 
     override fun onPause() {
+        speedDialog?.dismiss()
         LyricsStore.appVisible = false
         Prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
         LyricsStore.removeListener(storeListener)
@@ -148,7 +169,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- preview ----
     private fun demo() = CardState(
-        "Song title", "Artist name", null,
+        "Song title", "Artist name", previewArt,
         listOf(
             Line(0.0, "Your lyrics will look like this"),
             Line(5.0, "Lines before the one being sung"),
@@ -161,6 +182,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun refreshPreview() {
+        previewArt = LyricsStore.art.takeIf { Prefs.coverColors }
         preview.rebuild()
         val w = (resources.displayMetrics.widthPixels * Prefs.widthPct / 100f).roundToInt()
         val p = preview.layoutParams as FrameLayout.LayoutParams
@@ -341,6 +363,92 @@ class MainActivity : AppCompatActivity() {
             (if (s.lines.isNotEmpty()) "Lyrics: ${s.srcLabel}" else s.status.ifEmpty { "No lyrics yet" })
         else "Nothing playing. Start a song in any music app."
         offsetText?.text = "Timing: ${if (s.offset > 0) "+" else ""}${"%.1f".format(s.offset)}s"
+        speedButton?.let {
+            val title = "Lyric speed: ${s.lyricSpeed}%"
+            if (it.text.toString() != title) it.text = title
+            it.isEnabled = s.hasPlayer
+        }
+        val art = s.art.takeIf { Prefs.coverColors }
+        if (art !== previewArt) {
+            previewArt = art
+            preview.render(demo())
+        }
+    }
+
+    private fun showLyricSpeed() {
+        val store = LyricsStore
+        if (!store.hasPlayer || speedDialog?.isShowing == true) return
+        val track = store.key()
+        val player = store.mediaController?.packageName
+        fun sameTrack() = store.hasPlayer && store.key() == track && store.mediaController?.packageName == player
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(12))
+        }
+        val value = label("", 17f, 1f, true)
+        panel.addView(label("Changes lyric timing only. It does not change the player’s speed.", 13f))
+        panel.gap(12)
+        panel.addView(value)
+        val slider = Slider(this).apply {
+            valueFrom = 50f
+            valueTo = 200f
+            stepSize = 1f
+            this.value = store.lyricSpeed.toFloat()
+            contentDescription = "Lyric speed percentage"
+        }
+        panel.addView(slider)
+        val estimateLabel = label("", 13f, 0.8f)
+        val applyEstimate = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+        panel.addView(estimateLabel)
+        panel.addView(applyEstimate)
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Lyric speed")
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNeutralButton("Reset to 100%") { _, _ ->
+                if (sameTrack()) store.setLyricSpeed(100)
+            }
+            .setPositiveButton("Done", null)
+            .create()
+        val sync: () -> Unit = {
+            if (!sameTrack()) {
+                dialog.dismiss()
+            } else {
+                val speed = store.lyricSpeed
+                if (slider.value != speed.toFloat()) slider.value = speed.toFloat()
+                if (value.text.toString() != "$speed%") value.text = "$speed%"
+                val e = store.speedEstimate
+                val summary = if (e == null) "No estimate yet. The player and lyrics need usable durations."
+                else "${if (e.approximate) "Rough estimate" else "Estimated speed"}: ${formatDuration(e.lyric)} ÷ ${formatDuration(e.song)} = ${e.percent}%" +
+                    if (e.approximate) "\nUses the last timed lyric; an outro can make the estimate too low." else ""
+                if (estimateLabel.text.toString() != summary) estimateLabel.text = summary
+                applyEstimate.visibility = if (e?.canApply == true) View.VISIBLE else View.GONE
+                if (e != null) {
+                    val action = "Use ${e.percent}%"
+                    if (applyEstimate.text.toString() != action) applyEstimate.text = action
+                }
+            }
+        }
+        slider.addOnChangeListener { _, number, fromUser ->
+            if (fromUser && sameTrack()) {
+                store.setLyricSpeed(number.toInt())
+            }
+        }
+        applyEstimate.setOnClickListener {
+            if (sameTrack()) store.useSpeedEstimate()
+        }
+        dialog.setOnDismissListener {
+            store.removeListener(sync)
+            if (speedDialog === dialog) speedDialog = null
+        }
+        speedDialog = dialog
+        store.addListener(sync)
+        dialog.show()
+        sync()
+    }
+
+    private fun formatDuration(seconds: Double): String {
+        val n = seconds.roundToInt()
+        return String.format(Locale.ROOT, "%d:%02d", n / 60, n % 60)
     }
 
     private fun importLrc(uri: Uri) {
@@ -385,7 +493,37 @@ class MainActivity : AppCompatActivity() {
             switchRow("Hide when no lyrics found", null, { Prefs.hideNoLyrics }) { Prefs.hideNoLyrics = it }
         }
 
-        section("Look") {
+        section("App appearance") {
+            addView(label("These settings change the app, not the floating widget.", 12f, 0.6f))
+            gap()
+            val modes = listOf("system", "light", "dark")
+            segmented("Mode", listOf("System", "Light", "Dark"), modes.indexOf(Prefs.appMode)) { i ->
+                val choice = modes[i]
+                if (choice != Prefs.appMode) {
+                    Prefs.appMode = choice
+                    applyAppMode()
+                }
+            }
+            val accentKeys = listOf("wallpaper", "classic", "ocean", "forest", "lavender")
+            val accentLabels = listOf("Wallpaper (Android 12+)", "Classic", "Ocean", "Forest", "Lavender")
+            val active = accentKeys.indexOf(Prefs.appAccent).coerceAtLeast(0)
+            buttons("App colour: ${accentLabels[active]}" to {
+                val picker = MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("App colour")
+                    .setSingleChoiceItems(accentLabels.toTypedArray(), active) { dialog, i ->
+                        dialog.dismiss()
+                        if (accentKeys[i] != Prefs.appAccent) {
+                            Prefs.appAccent = accentKeys[i]
+                            recreate()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .create()
+                picker.show()
+            })
+        }
+
+        section("Widget look") {
             addView(label("Presets"))
             gap(4)
             buttons(
@@ -394,7 +532,10 @@ class MainActivity : AppCompatActivity() {
                 "Player" to { Prefs.applyPreset("player"); buildContent() }
             )
             gap(12)
-            swatches("Background", bgSwatches + "art", Prefs.bg, mapOf("art" to "♪")) { Prefs.bg = it; buildContent() }
+            switchRow("Match song cover colours", "Uses the artwork to tint the widget. Without a cover, it uses your background.", { Prefs.coverColors }) {
+                Prefs.coverColors = it
+            }
+            swatches("Manual background", bgSwatches, Prefs.bg, emptyMap()) { Prefs.bg = it; buildContent() }
             swatches("Lyrics colour", lineSwatches, Prefs.line, mapOf("" to "A")) { Prefs.line = it; buildContent() }
             sliderRow("Transparency", 0, 80, 100 - Prefs.bgOpacity, "%") { Prefs.bgOpacity = 100 - it }
             sliderRow("Text size", 70, 140, Prefs.textScale, "%", 5) { Prefs.textScale = it }
@@ -441,6 +582,11 @@ class MainActivity : AppCompatActivity() {
                 "Later 0.5s" to { LyricsStore.nudge(-0.5) }
             )
             gap(4)
+            addView(MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                isAllCaps = false
+                setOnClickListener { showLyricSpeed() }
+                speedButton = this
+            })
             buttons("Import .lrc file" to { importLauncher.launch(arrayOf("*/*")) })
             gap()
             addView(label("Tip: tap the line being sung in the widget to fix the timing. It is remembered for this song.", 12f, 0.6f))

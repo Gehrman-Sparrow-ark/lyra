@@ -1,0 +1,20 @@
+<resources>
+    <style name="AppAccent.Ocean" parent="">
+        <item name="colorPrimary">#005E83</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#C3E7FF</item>
+        <item name="colorOnPrimaryContainer">#001E2D</item>
+    </style>
+    <style name="AppAccent.Forest" parent="">
+        <item name="colorPrimary">#306744</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#B1F1C1</item>
+        <item name="colorOnPrimaryContainer">#00210E</item>
+    </style>
+    <style name="AppAccent.Lavender" parent="">
+        <item name="colorPrimary">#624D88</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#EBDCFF</item>
+        <item name="colorOnPrimaryContainer">#21103D</item>
+    </style>
+</resources>
