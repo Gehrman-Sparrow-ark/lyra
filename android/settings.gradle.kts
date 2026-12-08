@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LyricsWidget"
+rootProject.name = "Lyra"
 include(":app")

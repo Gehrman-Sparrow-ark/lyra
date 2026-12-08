@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Lyrics Widget</string>
-    <string name="tile_label">Lyrics widget</string>
+    <string name="app_name">Lyra</string>
+    <string name="tile_label">Lyra lyrics</string>
 </resources>

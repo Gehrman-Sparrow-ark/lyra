@@ -4,8 +4,19 @@
         <item name="colorOnPrimary">#FFFFFF</item>
     </style>
 
+    <style name="Theme.Lyrics.Wallpaper" parent="">
+        <!-- Keep the app fullscreen and occluding the previous task; show WallpaperService beneath it. -->
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
     <style name="Theme.LyricsPicker" parent="Theme.Material3.DayNight.Dialog">
         <item name="colorPrimary">#7A5A44</item>
         <item name="colorOnPrimary">#FFFFFF</item>
+    </style>
+    <style name="Theme.Lyrics.Lock" parent="Theme.Lyrics">
+        <item name="android:windowShowWallpaper">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

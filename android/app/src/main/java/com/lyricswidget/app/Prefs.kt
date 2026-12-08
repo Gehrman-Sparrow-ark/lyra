@@ -41,9 +41,16 @@ object Prefs {
         }
     }
 
+    var saveHistory by BoolP("saveHistory", true)
+    var historyView by IntP("historyView", 0)
+    var preferredPlayer by StrP("preferredPlayer", "original")
+    var appBackdrop by StrP("appBackdrop", "solid")
+    var refreshRateHz by IntP("refreshRateHz", 0)
+    var autoUpdate by BoolP("autoUpdate", false)
+
     var enabled by BoolP("enabled", true)
     var dismissed by BoolP("dismissed", false)
-    var showLockLyrics by BoolP("showLockLyrics", false)
+    var lockScreenWidget by BoolP("lockScreenWidget", false)
 
     // Manual background stays saved while cover colours are enabled.
     // line "" means automatic (light on dark, dark on light).
@@ -53,6 +60,7 @@ object Prefs {
 
     // Settings app only. The floating card and picker keep their own colours.
     var appAccent by StrP("appAccent", "wallpaper")
+    var whiteLogo by BoolP("whiteLogo", false)
     var appMode by StrP("appMode", "system")
 
     var bgOpacity by IntP("bgOpacity", 92)      // percent

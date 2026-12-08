@@ -375,13 +375,23 @@ class Searcher(private val dir: File) {
         val raw = if (query.isNotEmpty()) query else title
         val out = ArrayList<Cand>()
         val files = dir.listFiles { f -> f.isFile && f.name.lowercase().endsWith(".lrc") } ?: return out
+        val editedName = Lrc.editFileName(artist, title)
         for (f in files) {
+            if (f.name == editedName && query.isEmpty()) {
+                val edit = try { f.inputStream().use { readBounded(it, PortableBackup.MAX_LRC) } }
+                           catch (_: Exception) { "" }
+                if (Lrc.parse(edit).first.any { it.text.isNotBlank() }) {
+                    out.add(Cand("local", artist, title, "", 0.0, 3.0, edit, f.absolutePath))
+                }
+                continue
+            }
+            if (f.name.matches(Regex("""edit-[0-9a-f]{64}\.lrc"""))) continue
             val stem = f.nameWithoutExtension
             var sc = Match.localScore(stem, pairs, raw)
             if (query.isNotEmpty()) sc = maxOf(sc, Match.queryScore("", stem, query))
             if (sc < 0.75) continue
-            val lrc = try { f.readText().removePrefix("\uFEFF") } catch (e: Exception) { continue }
-            if (!Lrc.synced(lrc)) continue
+            val lrc = try { f.inputStream().use { readBounded(it, PortableBackup.MAX_LRC) } } catch (e: Exception) { continue }
+            if (Lrc.parse(lrc).first.none { it.text.isNotBlank() }) continue
             out.add(Cand("local", "", stem, "", 0.0, 1.0 + sc, lrc, f.absolutePath))
         }
         return out.sortedByDescending { it.score }.take(14)

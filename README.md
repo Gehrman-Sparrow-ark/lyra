@@ -1,6 +1,8 @@
-# lyrics-widget
+# Lyra
 
-A floating synced-lyrics widget for Quickshell on Wayland. Reads the current song from any MPRIS player, checks your own `.lrc` folder first, then searches LRCLIB, Kugou and NetEase. Theme colors follow end-4's `colors.json` if it exists, otherwise a built-in palette is used.
+Lyra (formerly Lyrics Widget) is a floating synced-lyrics widget for [Android](android/), [Windows](windows/), and Wayland.
+
+The Wayland version runs on Quickshell. Reads the current song from any MPRIS player, checks your own `.lrc` folder first, then searches LRCLIB, Kugou and NetEase. Theme colors follow end-4's `colors.json` if it exists, otherwise a built-in palette is used.
 
 ## Install (Arch)
 

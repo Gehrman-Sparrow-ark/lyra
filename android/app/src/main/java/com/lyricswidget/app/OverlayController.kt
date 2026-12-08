@@ -25,7 +25,7 @@ class OverlayController(private val ctx: Context) {
     private var lp: WindowManager.LayoutParams? = null
     private var running = false
     private val visibility = OverlayVisibility()
-    private val lockLyrics = LockLyricsNotification(ctx)
+
 
     private var dragOx = 0
     private var dragOy = 0
@@ -35,7 +35,7 @@ class OverlayController(private val ctx: Context) {
             if (!running) return
             val nextLine = LyricsStore.tick()
             evaluate(nextLine || Prefs.showProgress)
-            main.postDelayed(this, if (card != null && LyricsStore.playing) 50 else 200)
+            main.postDelayed(this, if ((card != null || LockLyricsActivity.visible != null) && LyricsStore.playing) 50 else 200)
         }
     }
     private val storeListener: () -> Unit = { evaluate() }
@@ -44,7 +44,7 @@ class OverlayController(private val ctx: Context) {
     fun start() {
         if (running) return
         running = true
-        lockLyrics.clear(force = true)
+        ctx.getSystemService(android.app.NotificationManager::class.java)?.cancel(17)
         if (LyricsStore.title.isNotBlank()) visibility.showNow()
         Prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
         LyricsStore.addListener(storeListener)
@@ -54,7 +54,7 @@ class OverlayController(private val ctx: Context) {
     fun stop() {
         running = false
         visibility.reset()
-        lockLyrics.clear()
+        LockLyricsActivity.visible?.finish()
         main.removeCallbacksAndMessages(null)
         Prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
         LyricsStore.removeListener(storeListener)
@@ -82,9 +82,11 @@ class OverlayController(private val ctx: Context) {
             hideNoLyrics = Prefs.hideNoLyrics,
             hideWhenPaused = Prefs.hideWhenPaused
         )
-        if (!eligible || !Prefs.showLockLyrics) lockLyrics.clear()
-        else if (render) lockLyrics.update(cardState())
-        if (eligible && !s.appVisible && !s.pickerOpen) {
+        val locked = ctx.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        val lockCard = LockLyricsActivity.visible
+        if (!eligible || !locked || !Prefs.lockScreenWidget) lockCard?.finish()
+        else if (render) lockCard?.renderLock(cardState())
+        if (eligible && !locked && !s.pickerOpen) {
             val wasAttached = card != null
             attach()
             if (render || !wasAttached) card?.render(cardState())
@@ -106,7 +108,7 @@ class OverlayController(private val ctx: Context) {
                 s.playing -> "Waiting for song info…"
                 else -> "Press Play in your music app"
             }
-            CardState("Lyrics Widget", "", null, emptyList(), -1, status, s.playing, 0.0, 0.0)
+            CardState(ctx.getString(R.string.app_name), "", null, emptyList(), -1, status, s.playing, 0.0, 0.0)
         }
     }
 
@@ -115,7 +117,9 @@ class OverlayController(private val ctx: Context) {
 
     private fun maxX(width: Int): Int = ((screenW() - width) / 2).coerceAtLeast(0)
 
+    @Suppress("DEPRECATION")
     private fun place(p: WindowManager.LayoutParams) {
+        DisplayRefreshRate.apply(p, card?.display ?: wm.defaultDisplay)
         p.width = (screenW() * Prefs.widthPct / 100f).roundToInt()
         p.x = ctx.dp(Prefs.posX).coerceIn(-maxX(p.width), maxX(p.width))
         p.y = if (Prefs.posY >= 0) ctx.dp(Prefs.posY) else statusBarHeightPx(ctx) + ctx.dp(12)
@@ -236,7 +240,7 @@ class OverlayController(private val ctx: Context) {
     private fun onPref(key: String?) {
         if (!running) return
         when (key) {
-            "posX", "posY", "widthPct" -> relayout()
+            "posX", "posY", "widthPct", "refreshRateHz" -> relayout()
             else -> {
                 card?.rebuild()
                 relayout()

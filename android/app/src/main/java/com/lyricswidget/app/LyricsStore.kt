@@ -54,20 +54,20 @@ object LyricsStore {
         makeLyricSpeedEstimate(referenceDuration, lastLyricTime, length)
     } else null
     var status = ""
-    var srcLabel = ""
+    private var sourceName = ""
+    val srcLabel: String get() = if (sourceName.isBlank()) "" else
+        "$sourceName · " + durationMatchLabel(referenceDuration, length)
     var cands: List<Cand> = emptyList()
     var curIndex = -1
     var busy = false
     var customQuery = ""
     var pickerOpen = false
-    var appVisible = false
     val dismissed: Boolean get() = Prefs.dismissed
 
     private var lyrArtist = ""
     private var lyrTitle = ""
     private var loadedKey = ""
     private var rawLrc = ""
-    private var curPath = ""
     private var gen = 0
     private var localRunning = false
     private var onlineRunning = false
@@ -84,6 +84,40 @@ object LyricsStore {
         searcher = Searcher(dir)
         recent = RecentLyricsCache(ctx.applicationContext)
         speedPrefs = ctx.applicationContext.getSharedPreferences("lyric-speeds", Context.MODE_PRIVATE)
+    }
+
+    internal fun speedSettings() = speedPrefs
+    internal fun flushPendingEdits() = flushSave()
+    internal fun editorText(): String = Lrc.withOffset(withReferenceDuration(rawLrc), Math.round(offset * 1000).toInt())
+    internal fun editorStamp(draft: String): String? =
+        if (positionKnown && hasPlayer) Lrc.stamp(currentLyricTime() + Lrc.parse(draft).second / 1000.0) else null
+
+    internal fun saveEditor(text: String, done: (Boolean) -> Unit) {
+        if (!hasPlayer || lyrTitle.isBlank() || text.toByteArray(Charsets.UTF_8).size > PortableBackup.MAX_LRC ||
+            Lrc.parse(text).first.none { it.text.isNotBlank() }) {
+            done(false)
+            return
+        }
+        flushSave()
+        val track = key()
+        val dest = File(dir, Lrc.editFileName(lyrArtist, lyrTitle))
+        LibraryIo.worker.execute {
+            val ok = runCatching { atomicWrite(android.util.AtomicFile(dest), text) }.isSuccess
+            main.post {
+                if (ok && hasPlayer && key() == track) {
+                    gen++
+                    localRunning = false
+                    onlineRunning = false
+                    onlineFinished = false
+                    busy = false
+                    localCands = listOf(Cand("local", lyrArtist, lyrTitle, "", 0.0, 2.0, text, dest.absolutePath))
+                    onlineCands = emptyList()
+                    rebuild()
+                    applyCandidate(0, false)
+                }
+                done(ok)
+            }
+        }
     }
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
@@ -208,8 +242,7 @@ object LyricsStore {
         rawLrc = ""
         referenceDuration = 0.0
         lastLyricTime = 0.0
-        curPath = ""
-        srcLabel = ""
+        sourceName = ""
         offset = 0.0
         localRunning = true
         onlineFinished = false
@@ -218,7 +251,7 @@ object LyricsStore {
         status = "checking saved lyrics…"
         val t = lyrTitle
         val a = lyrArtist
-        Net.pool.execute {
+        LibraryIo.worker.execute {
             val res = try { searcher.local(t, a, query) } catch (e: Exception) { emptyList() }
             val cached = if (!force && query.isEmpty() && res.isEmpty()) recent.get(t, a) else null
             main.post { onLocal(g, res, cached) }
@@ -331,9 +364,8 @@ object LyricsStore {
         referenceDuration = lyricDurationTag(rawLrc).takeIf { it > 0.0 } ?: positiveDuration(cd.duration)
         val timed = parsed.filter { it.text.isNotBlank() && it.t.isFinite() }
         lastLyricTime = if (timed.size > 1 && timed.last().t > timed.first().t) timed.last().t else 0.0
-        curPath = cd.path
         offset = offMs / 1000.0
-        srcLabel = if (cd.source == "local") "local" else "${cd.source} · ${Math.round(cd.score * 100)}%"
+        sourceName = if (cd.source == "local") "Local" else cd.source
         status = ""
         idx = -1
         tick()
@@ -367,13 +399,11 @@ object LyricsStore {
         savePending = false
         if (rawLrc.isEmpty() || lyrTitle.isEmpty()) return
         val text = Lrc.withOffset(withReferenceDuration(rawLrc), Math.round(offset * 1000).toInt())
-        val keep = curPath.isNotEmpty() && File(curPath).parentFile?.canonicalPath == dir.canonicalPath
-        val dest = if (keep) File(curPath) else File(dir, Lrc.safeName(lyrArtist, lyrTitle) + ".lrc")
-        curPath = dest.absolutePath
-        Net.pool.execute {
+        val dest = File(dir, Lrc.editFileName(lyrArtist, lyrTitle))
+        LibraryIo.worker.execute {
             try {
                 dest.parentFile?.mkdirs()
-                dest.writeText(text)
+                atomicWrite(android.util.AtomicFile(dest), text)
             } catch (e: Exception) {
                 // Saving is best effort; lyrics keep working from memory.
             }

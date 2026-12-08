@@ -125,7 +125,7 @@ internal class LyricsWaveView(
             } else lines[i].text.ifEmpty { "♪" }
             // New text is bound only when a row enters the viewport or the track changes.
             if (tv.text != text) tv.text = text
-            tv.translationY = topPad + LyricWaveMotion.offset(relative, centerHeight.toFloat(), sideHeight.toFloat())
+            tv.translationY = LyricWaveMotion.rowTop(relative, topPad, radius, centerHeight, sideHeight)
             tv.scaleX = relativeScale
             tv.scaleY = relativeScale
             tv.alpha = alpha

@@ -26,7 +26,6 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
 import androidx.core.graphics.ColorUtils
-import kotlin.math.roundToInt
 
 /** Windows-style search panel for choosing synced lyrics for the current song. */
 class PickerActivity : AppCompatActivity() {
@@ -52,9 +51,11 @@ class PickerActivity : AppCompatActivity() {
     private val adapter = object : BaseAdapter() {
         private var rows: List<Cand> = emptyList()
         private var selected = -1
+        private var songLength = 0.0
 
-        fun update(items: List<Cand>, current: Int, recolor: Boolean) {
-            if (rows === items && selected == current && !recolor) return
+        fun update(items: List<Cand>, current: Int, recolor: Boolean, length: Double) {
+            if (rows === items && selected == current && !recolor && songLength == length) return
+            songLength = length
             rows = items
             selected = current
             notifyDataSetChanged()
@@ -120,7 +121,7 @@ class PickerActivity : AppCompatActivity() {
             artist.visibility = if (candidate.artist.isBlank()) View.GONE else View.VISIBLE
             metadata.text = listOfNotNull(
                 candidate.duration.takeIf { it > 0 && it.isFinite() }?.let(::fmtTime),
-                if (candidate.source == "local") null else "${(candidate.score * 100).roundToInt()}%"
+                durationMatchLabel(lyricDurationTag(candidate.lrc).takeIf { it > 0 } ?: candidate.duration, LyricsStore.length)
             ).joinToString("\n")
             metadata.visibility = if (metadata.text.isEmpty()) View.GONE else View.VISIBLE
             metadata.setTextColor(textOn(tint(ink, 0.76f), surface))
@@ -168,6 +169,7 @@ class PickerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DisplayRefreshRate.apply(this)
         Prefs.init(this)
         LyricsStore.init(this)
 
@@ -362,6 +364,6 @@ class PickerActivity : AppCompatActivity() {
             store.busy -> "Searching for more…"
             else -> "Tap a result to use it. Your choice is saved on this phone."
         }
-        adapter.update(store.cands, store.curIndex, updatePalette())
+        adapter.update(store.cands, store.curIndex, updatePalette(), store.length)
     }
 }

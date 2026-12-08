@@ -87,7 +87,7 @@ class SeekBarView(ctx: Context) : View(ctx) {
  * The lyrics card: album art, title, a few lyric lines, optional progress and buttons.
  * Used both in the floating overlay and in the settings preview. Looks are read from [Prefs].
  */
-class LyricsCard(ctx: Context) : LinearLayout(ctx) {
+class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : LinearLayout(ctx) {
     var onPicker: (() -> Unit)? = null
     var onOpenApp: (() -> Unit)? = null
         set(value) {
@@ -261,8 +261,10 @@ class LyricsCard(ctx: Context) : LinearLayout(ctx) {
             artistView = a
         }
         header.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(iconButton(R.drawable.ic_list, d(34), d(7)) { onPicker?.invoke() })
-        header.addView(iconButton(R.drawable.ic_refresh, d(34), d(7)) { onReload?.invoke() })
+        if (!lockDisplay) {
+            header.addView(iconButton(R.drawable.ic_list, d(34), d(7)) { onPicker?.invoke() })
+            header.addView(iconButton(R.drawable.ic_refresh, d(34), d(7)) { onReload?.invoke() })
+        }
         header.addView(iconButton(R.drawable.ic_close, d(34), d(8)) { onClose?.invoke() })
         zone.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(zone, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

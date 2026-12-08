@@ -21,6 +21,9 @@ internal object LyricWaveMotion {
         }
     }
 
+    fun rowTop(relative: Float, topPad: Int, radius: Int, centerHeight: Int, sideHeight: Int): Float =
+        topPad + radius * sideHeight + offset(relative, centerHeight.toFloat(), sideHeight.toFloat())
+
     fun emphasis(distance: Float): Float = (1f - distance).coerceIn(0f, 1f)
 
     fun opacity(distance: Float, radius: Int): Float {

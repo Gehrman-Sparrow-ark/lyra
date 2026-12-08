@@ -1,0 +1,4 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/lyra_white_launcher"/>
+    <foreground android:drawable="@drawable/lyra_white_mark"/>
+</adaptive-icon>

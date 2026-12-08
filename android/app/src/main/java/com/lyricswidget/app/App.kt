@@ -10,7 +10,9 @@ class App : Application() {
         super.onCreate()
         Prefs.init(this)
         LyricsStore.init(this)
+        SongHistory.init(this)
         applyAppMode()
+        LauncherIcon.apply(this, Prefs.whiteLogo)
         DynamicColors.applyToActivitiesIfAvailable(
             this,
             DynamicColorsOptions.Builder()

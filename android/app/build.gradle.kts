@@ -11,13 +11,14 @@ android {
         applicationId = "com.lyricswidget.app.release"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 15
+        versionName = "1.1.0"
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            versionNameSuffix = "-test9"
         }
         release {
             isMinifyEnabled = false

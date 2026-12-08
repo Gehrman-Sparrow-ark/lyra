@@ -180,6 +180,7 @@ class MediaTracker(ctx: Context) {
             try { attached?.unregisterCallback(cb) } catch (_: Exception) { }
         }
         callback = null
+        SongHistory.endTrack()
         attached = null
         meta = null
         state = null
@@ -201,6 +202,13 @@ class MediaTracker(ctx: Context) {
 
         val s = state
         val playing = s?.state == PlaybackState.STATE_PLAYING
+        if (playing && Prefs.saveHistory) SongHistory.observe(title, artist,
+            m?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(), controller.packageName,
+            m?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty(), art,
+            m?.getString(MediaMetadata.METADATA_KEY_ART_URI)
+                ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+                ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI),
+            m?.getString(MediaMetadata.METADATA_KEY_MEDIA_URI))
         val usingYMusic = isYMusicPackage(controller.packageName)
         if (usingYMusic) {
             val key = Triple(m?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID), title, artist)
