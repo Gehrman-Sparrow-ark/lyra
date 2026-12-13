@@ -11,8 +11,8 @@ Choose your device first. Android, Windows and Linux have different setup steps.
 | Platform | Get Lyra | Setup |
 | :--- | :--- | :--- |
 | **Android** | [Download APK](https://github.com/Gehrman-Sparrow-ark/lyra/releases/download/android-v1.1.0/app-release.apk) · [Release notes](https://github.com/Gehrman-Sparrow-ark/lyra/releases/tag/android-v1.1.0) | [Android guide](android/README.md) |
-| **Windows** | [Download release source ZIP](https://github.com/Gehrman-Sparrow-ark/lyra/archive/refs/tags/windows-v1.0.0.zip) | [Windows guide](windows/README.md) |
-| **Linux / Wayland** | [Arch package and source instructions](docs/linux.md#install-arch) | [Linux guide](docs/linux.md) |
+| **Windows** | [Download Windows ZIP](https://github.com/Gehrman-Sparrow-ark/lyra/releases/download/windows-v1.0.0/Lyra-Windows-1.0.0.zip) | [Windows guide](windows/README.md) |
+| **Linux / Wayland** | [Download Linux ZIP](https://github.com/Gehrman-Sparrow-ark/lyra/releases/download/v1.3.3-1/Lyra-Linux-1.3.3-1.zip) · [Arch package](docs/linux.md#install-arch) | [Linux guide](docs/linux.md) |
 | **iPhone / iPad** | No native download in this repository | — |
 
 Windows uses the `windows` folder in the ZIP and requires Python; it is not a standalone EXE. Linux uses Quickshell and a Wayland compositor. See [all releases](https://github.com/Gehrman-Sparrow-ark/lyra/releases) for version history.
