@@ -1,6 +1,8 @@
-# Lyrics Widget for Windows
+# Lyra for Windows
 
 A floating synced-lyrics pill that follows whatever you play (Spotify, YouTube Music in a browser, and any app that reports to Windows' media controls). It checks your own `.lrc` folder first, then LRCLIB, Kugou and NetEase.
+
+[Choose another platform](../README.md#downloads)
 
 ## Requirements
 
@@ -10,8 +12,8 @@ A floating synced-lyrics pill that follows whatever you play (Spotify, YouTube M
 ## Install
 
 Download the ZIP of a release (it never changes after publishing):
-[v1.3.3-1](https://github.com/Gehrman-Sparrow-ark/lyrics-widget/archive/refs/tags/v1.3.3-1.zip).
-Or clone the repository: `git clone https://github.com/Gehrman-Sparrow-ark/lyrics-widget.git`. Extract or clone to a normal local folder and open its `windows` subfolder.
+[v1.3.3-1](https://github.com/Gehrman-Sparrow-ark/lyra/archive/refs/tags/v1.3.3-1.zip).
+Or clone the repository: `git clone https://github.com/Gehrman-Sparrow-ark/lyra.git`. Extract or clone to a normal local folder and open its `windows` subfolder.
 
 Double-click `install.bat` or run it in Command Prompt. It uses a private `.venv` in this copy, repairs missing pip in an otherwise compatible environment, installs the pinned and hash-checked widget dependencies, runs dependency and import checks, and then asks whether to start the widget with Windows. If you say Yes, it saves a shortcut in your per-user Startup folder and reads back the target, working directory and arguments. To skip that prompt and never change Startup, run:
 

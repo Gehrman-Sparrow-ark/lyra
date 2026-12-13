@@ -2,6 +2,8 @@
 
 A floating synced-lyrics card pinned at the top of the screen, like a music player card. It follows any music app that shows a media notification (Spotify, YouTube Music, browsers). Everything is customized inside the app.
 
+[Choose another platform](../README.md#downloads)
+
 ## Download
 
 [Download Lyra for Android 1.1.0](https://github.com/Gehrman-Sparrow-ark/lyra/releases/tag/android-v1.1.0)
