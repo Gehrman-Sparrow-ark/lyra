@@ -11,7 +11,7 @@ Choose your device first. Android, Windows and Linux have different setup steps.
 | Platform | Get Lyra | Setup |
 | :--- | :--- | :--- |
 | **Android** | [Download APK](https://github.com/Gehrman-Sparrow-ark/lyra/releases/download/android-v1.1.0/app-release.apk) · [Release notes](https://github.com/Gehrman-Sparrow-ark/lyra/releases/tag/android-v1.1.0) | [Android guide](android/README.md) |
-| **Windows** | [Download release source ZIP](https://github.com/Gehrman-Sparrow-ark/lyra/archive/refs/tags/v1.3.3-1.zip) | [Windows guide](windows/README.md) |
+| **Windows** | [Download release source ZIP](https://github.com/Gehrman-Sparrow-ark/lyra/archive/refs/tags/windows-v1.0.0.zip) | [Windows guide](windows/README.md) |
 | **Linux / Wayland** | [Arch package and source instructions](docs/linux.md#install-arch) | [Linux guide](docs/linux.md) |
 | **iPhone / iPad** | No native download in this repository | — |
 
