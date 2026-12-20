@@ -676,7 +676,7 @@ Window {
                         font.pixelSize: 12
                         color: Qt.alpha(win.c("on_surface", "#E9D5BF"), 0.6)
                         text: win.fmtDur(modelData.duration)
-                              + (modelData.source === "local" ? "" : "  " + Math.round(modelData.score * 100) + "%")
+                              + "  " + (modelData.timeMatch || "Time match: N/A")
                     }
 
                     MouseArea {

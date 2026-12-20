@@ -224,6 +224,7 @@ object LyricsStore {
         if (title.isEmpty()) return
         val k = key()
         if (!force && k == loadedKey) return
+        val keepLyrics = query.isNotEmpty() && k == loadedKey && lines.isNotEmpty()
         flushSave()
         customQuery = query
         lyrArtist = artist
@@ -232,18 +233,22 @@ object LyricsStore {
         loadedKey = k
         gen++
         val g = gen
-        lines = emptyList()
-        idx = -1
+        if (!keepLyrics) {
+            lines = emptyList()
+            idx = -1
+        }
         localCands = emptyList()
         onlineCands = emptyList()
         cachedCandidate = null
         cands = emptyList()
         curIndex = -1
-        rawLrc = ""
-        referenceDuration = 0.0
-        lastLyricTime = 0.0
-        sourceName = ""
-        offset = 0.0
+        if (!keepLyrics) {
+            rawLrc = ""
+            referenceDuration = 0.0
+            lastLyricTime = 0.0
+            sourceName = ""
+            offset = 0.0
+        }
         localRunning = true
         onlineFinished = false
         onlineRunning = false
@@ -423,7 +428,7 @@ object LyricsStore {
         if (hasPlayer && title.isNotEmpty()) fetchLyrics(true, t)
     }
 
-    fun pick(i: Int): Boolean = applyCandidate(i, true)
+    fun pick(candidate: Cand): Boolean = applyCandidate(cands.indexOf(candidate), true)
 
     fun notifyPicker(open: Boolean) {
         pickerOpen = open

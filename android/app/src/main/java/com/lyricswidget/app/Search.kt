@@ -377,7 +377,8 @@ class Searcher(private val dir: File) {
         val files = dir.listFiles { f -> f.isFile && f.name.lowercase().endsWith(".lrc") } ?: return out
         val editedName = Lrc.editFileName(artist, title)
         for (f in files) {
-            if (f.name == editedName && query.isEmpty()) {
+            // Keep the active song’s saved lyrics available during manual searches, too.
+            if (f.name == editedName) {
                 val edit = try { f.inputStream().use { readBounded(it, PortableBackup.MAX_LRC) } }
                            catch (_: Exception) { "" }
                 if (Lrc.parse(edit).first.any { it.text.isNotBlank() }) {

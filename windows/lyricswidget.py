@@ -118,6 +118,17 @@ def tagged_duration(lrc):
         return 0.0
 
 
+def duration_match_label(lyric, song):
+    lyric, song = positive_duration(lyric), positive_duration(song)
+    if not lyric or not song:
+        return "Time match: N/A"
+    return f"Time match: {int(100.0 * (min(lyric, song) / max(lyric, song)))}%"
+
+
+def candidate_duration(candidate):
+    return tagged_duration(candidate.get("lrc") or "") or positive_duration(candidate.get("duration"))
+
+
 def save_lrc(artist, title, off_ms, path, lrc):
     lrc = re.sub(r"^\[offset:[^\]]*\][ \t]*\r?\n?", "", lrc, flags=re.M | re.I)
     if off_ms:
@@ -249,6 +260,7 @@ class Backend(QObject):
         self.referenceDuration = 0.0
         self.lastLyricTime = 0.0
         self._srcLabel = ""
+        self._sourceName = ""
         self._cands = []
         self._curIndex = -1
         self._pickerOpen = False
@@ -385,6 +397,9 @@ class Backend(QObject):
             self.tick()
         if had_player != has or old_length != self.length:
             self.refreshSpeedEstimate()
+            self.refreshSourceLabel()
+            if self._cands:
+                self.rebuild()
 
     # ---- searching ----
     def fetchLyrics(self, force, query=""):
@@ -413,6 +428,7 @@ class Backend(QObject):
         self.curIndex = -1
         self.rawLrc = ""
         self.curPath = ""
+        self._sourceName = ""
         self.srcLabel = ""
         self.offset = 0.0
         self.lyricSpeed = self.lyricSpeeds.get(self.speedKey(), NORMAL_LYRIC_SPEED)
@@ -478,8 +494,17 @@ class Backend(QObject):
             self.status = "searching online…"
         self.spawn("--online-only", self.gen)
 
+    def refreshSourceLabel(self):
+        self.srcLabel = (
+            f"{self._sourceName} · {duration_match_label(self.referenceDuration, self.length)}"
+            if self._sourceName else ""
+        )
+
     def rebuild(self):
-        self.cands = self.localCands + self.onlineCands
+        self.cands = [
+            dict(cd, timeMatch=duration_match_label(candidate_duration(cd), self.length))
+            for cd in self.localCands + self.onlineCands
+        ]
 
     @Slot(int, object)
     def onLocal(self, gen, res):
@@ -531,14 +556,15 @@ class Backend(QObject):
         self.times = [t for t, _ in parsed]
         self.lines = [{"t": t, "text": x} for t, x in parsed]
         self.rawLrc = cd["lrc"]
-        self.referenceDuration = tagged_duration(self.rawLrc) or positive_duration(cd.get("duration"))
+        self.referenceDuration = candidate_duration(cd)
         timed_lines = [t for t, line in parsed if line and math.isfinite(t)]
         self.lastLyricTime = timed_lines[-1] if timed_lines and timed_lines[-1] > timed_lines[0] else 0.0
         self.refreshSpeedEstimate()
         self.curPath = cd.get("path") or ""
         self.offset = off_ms / 1000.0
         src = cd.get("source", "")
-        self.srcLabel = "local" if src == "local" else "%s · %d%%" % (src, round(cd.get("score", 0) * 100))
+        self._sourceName = "Local" if src == "local" else src
+        self.refreshSourceLabel()
         self.status = ""
         self.idx = -1
         if save:

@@ -72,6 +72,8 @@ class PickerActivity : AppCompatActivity() {
     }
 
     private inner class ResultRow : LinearLayout(this@PickerActivity) {
+        var boundCandidate: Cand? = null
+            private set
         private val source = TextView(context).apply {
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
@@ -107,6 +109,7 @@ class PickerActivity : AppCompatActivity() {
         }
 
         fun bind(candidate: Cand, selected: Boolean) {
+            boundCandidate = candidate
             isActivated = selected
             val surface = tint(if (selected) primary else ink, if (selected) 0.22f else 0.07f)
             val badge = ColorUtils.blendARGB(surface, primary, 0.12f)
@@ -245,8 +248,9 @@ class PickerActivity : AppCompatActivity() {
             divider = ColorDrawable(Color.TRANSPARENT)
             dividerHeight = dp(4)
             setDrawSelectorOnTop(true)
-            setOnItemClickListener { _, _, pos, _ ->
-                if (LyricsStore.pick(pos)) finish()
+            setOnItemClickListener { _, view, _, _ ->
+                val candidate = (view as? ResultRow)?.boundCandidate
+                if (candidate != null && LyricsStore.pick(candidate)) finish()
             }
         }
         panel.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))

@@ -143,6 +143,14 @@ def run(root):
                     return hit
         return find(win.contentItem())
 
+    # Time Match is a duration comparison, independent of the ranking score.
+    assert widget.duration_match_label(240.0, 192.0) == "Time match: 80%"
+    assert widget.duration_match_label(192.0, 240.0) == "Time match: 80%"
+    assert widget.duration_match_label(192.0, 192.0) == "Time match: 100%"
+    assert widget.duration_match_label(0.0, 192.0) == "Time match: N/A"
+    assert widget.duration_match_label(192.0, float("nan")) == "Time match: N/A"
+    assert widget.candidate_duration({"lrc": "[length:04:00]", "duration": 192}) == 240.0
+
     # Exercise the actual Windows QML buttons and immediate highlight update.
     click(speed_control("lyricsSpeedButton"))
     assert win.property("speedOpen") and not win.property("styleOpen") and win.y() == y
