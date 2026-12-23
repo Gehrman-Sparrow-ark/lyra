@@ -17,4 +17,100 @@
         <item name="colorPrimaryContainer">#EBDCFF</item>
         <item name="colorOnPrimaryContainer">#21103D</item>
     </style>
+    <style name="AppAccent.Gradient" parent="">
+        <item name="colorPrimary">#3353CD</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#DEE6FF</item>
+        <item name="colorOnPrimaryContainer">#13265D</item>
+        <item name="colorSurface">#F2F1FC</item>
+        <item name="colorOnSurface">#191831</item>
+        <item name="colorSurfaceContainer">#E8E7F8</item>
+        <item name="colorSurfaceVariant">#D7D8ED</item>
+        <item name="colorOnSurfaceVariant">#555270</item>
+        <item name="colorSecondary">#007C6D</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">#BBF1E6</item>
+        <item name="colorOnSecondaryContainer">#002823</item>
+        <item name="colorOutline">#7D7B9C</item>
+    </style>
+    <style name="AppAccent.Chrome" parent="">
+        <item name="colorPrimary">#4F5C70</item>
+        <item name="colorSurface">#EDF0F5</item>
+        <item name="colorOnSurface">#1B2636</item>
+        <item name="colorSurfaceContainer">#DCE2EB</item>
+        <item name="colorSurfaceVariant">#DCE2EB</item>
+        <item name="colorOnSurfaceVariant">#1B2636</item>
+        <item name="colorSecondary">#637387</item>
+        <item name="colorOnPrimary">#EDF0F5</item>
+        <item name="colorOutline">#637387</item>
+        <item name="colorPrimaryContainer">#DCE2EB</item>
+        <item name="colorOnPrimaryContainer">#1B2636</item>
+        <item name="colorOnSecondary">#EDF0F5</item>
+        <item name="colorSecondaryContainer">#DCE2EB</item>
+        <item name="colorOnSecondaryContainer">#1B2636</item>
+    </style>
+    <style name="AppAccent.Ink" parent="">
+        <item name="colorPrimary">#4B402E</item>
+        <item name="colorSurface">#F6F2E7</item>
+        <item name="colorOnSurface">#28251E</item>
+        <item name="colorSurfaceContainer">#EAE3D4</item>
+        <item name="colorSurfaceVariant">#EAE3D4</item>
+        <item name="colorOnSurfaceVariant">#28251E</item>
+        <item name="colorSecondary">#6E5639</item>
+        <item name="colorOnPrimary">#F6F2E7</item>
+        <item name="colorOutline">#6E5639</item>
+        <item name="colorPrimaryContainer">#EAE3D4</item>
+        <item name="colorOnPrimaryContainer">#28251E</item>
+        <item name="colorOnSecondary">#F6F2E7</item>
+        <item name="colorSecondaryContainer">#EAE3D4</item>
+        <item name="colorOnSecondaryContainer">#28251E</item>
+    </style>
+    <style name="AppAccent.SystemOs" parent="">
+        <item name="colorPrimary">#8B3E32</item>
+        <item name="colorSurface">#F2E9DB</item>
+        <item name="colorOnSurface">#252E2C</item>
+        <item name="colorSurfaceContainer">#E4DED0</item>
+        <item name="colorSurfaceVariant">#E4DED0</item>
+        <item name="colorOnSurfaceVariant">#252E2C</item>
+        <item name="colorSecondary">#2F655F</item>
+        <item name="colorOnPrimary">#F2E9DB</item>
+        <item name="colorOutline">#2F655F</item>
+        <item name="colorPrimaryContainer">#E4DED0</item>
+        <item name="colorOnPrimaryContainer">#252E2C</item>
+        <item name="colorOnSecondary">#F2E9DB</item>
+        <item name="colorSecondaryContainer">#E4DED0</item>
+        <item name="colorOnSecondaryContainer">#252E2C</item>
+    </style>
+    <style name="AppAccent.LiquidGlass" parent="">
+        <item name="colorPrimary">#5337A2</item>
+        <item name="colorSurface">#F0EEFC</item>
+        <item name="colorOnSurface">#231B37</item>
+        <item name="colorSurfaceContainer">#E5E5F7</item>
+        <item name="colorSurfaceVariant">#E5E5F7</item>
+        <item name="colorOnSurfaceVariant">#231B37</item>
+        <item name="colorSecondary">#166E70</item>
+        <item name="colorOnPrimary">#F0EEFC</item>
+        <item name="colorOutline">#166E70</item>
+        <item name="colorPrimaryContainer">#E5E5F7</item>
+        <item name="colorOnPrimaryContainer">#231B37</item>
+        <item name="colorOnSecondary">#F0EEFC</item>
+        <item name="colorSecondaryContainer">#E5E5F7</item>
+        <item name="colorOnSecondaryContainer">#231B37</item>
+    </style>
+    <style name="AppAccent.Workflows" parent="">
+        <item name="colorPrimary">#3F5650</item>
+        <item name="colorSurface">#F5F6F4</item>
+        <item name="colorOnSurface">#202625</item>
+        <item name="colorSurfaceContainer">#E7EBE8</item>
+        <item name="colorSurfaceVariant">#E7EBE8</item>
+        <item name="colorOnSurfaceVariant">#202625</item>
+        <item name="colorSecondary">#4F6760</item>
+        <item name="colorOnPrimary">#F5F6F4</item>
+        <item name="colorOutline">#4F6760</item>
+        <item name="colorPrimaryContainer">#E7EBE8</item>
+        <item name="colorOnPrimaryContainer">#202625</item>
+        <item name="colorOnSecondary">#F5F6F4</item>
+        <item name="colorSecondaryContainer">#E7EBE8</item>
+        <item name="colorOnSecondaryContainer">#202625</item>
+    </style>
 </resources>

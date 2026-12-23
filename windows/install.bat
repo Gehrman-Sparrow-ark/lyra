@@ -7,6 +7,8 @@ if not "%~2"=="" goto usage
 
 pushd "%~dp0" || goto directory_error
 set "LW_ROOT=%~dp0"
+if exist "Rust-QA.marker" set "LW_NONINTERACTIVE=1"
+if not exist "lyra_core.dll" goto missing_backend
 set "LW_PY=.venv\Scripts\python.exe"
 set "PYCHECK=import sys, sysconfig; sys.exit(not (sys.implementation.name == 'cpython' and sys.version_info[:2] in ((3, 11), (3, 12)) and sysconfig.get_platform() == 'win-amd64'))"
 
@@ -45,7 +47,7 @@ if errorlevel 1 goto no_pip
 if errorlevel 1 goto failed
 "%LW_PY%" -I -m pip --isolated --disable-pip-version-check check
 if errorlevel 1 goto failed
-"%LW_PY%" -I -c "from PySide6 import QtCore, QtGui, QtQml, QtWidgets; from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager"
+"%LW_PY%" -I -c "from PySide6 import QtCore, QtGui, QtQml, QtWidgets"
 if errorlevel 1 goto failed
 
 if defined LW_NONINTERACTIVE goto installed
@@ -87,6 +89,10 @@ goto failed
 echo Python could not install pip into .venv.
 echo Run the python.org installer for Python 3.12 or 3.11, choose Modify and make sure pip is ticked.
 echo Then rename .venv to .venv-broken and run install.bat again.
+goto failed
+
+:missing_backend
+echo Missing lyra_core.dll. Use a complete Windows package or follow the source build steps in README.md.
 goto failed
 
 :directory_error

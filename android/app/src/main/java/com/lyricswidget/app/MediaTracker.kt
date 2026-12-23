@@ -9,9 +9,13 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Follows the active media session (Spotify, YouTube Music, browsers...) and feeds [LyricsStore]. */
 class MediaTracker(ctx: Context) {
+    private val ownPackage = ctx.packageName
+    private var localAudio: MediaController? = null
     private val msm = ctx.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
     private val listener = ComponentName(ctx, LyricsService::class.java)
     private val handler = Handler(Looper.getMainLooper())
@@ -20,19 +24,17 @@ class MediaTracker(ctx: Context) {
     private var meta: MediaMetadata? = null
     private var state: PlaybackState? = null
     private val yMusicClock = YMusicClock()
+    private val transition = TrackTransition()
+    private val settlePosition = Runnable { if (!refreshPending) publish() }
     private var yMusicTrack: Triple<String?, String, String>? = null
-    private var yMusicRefreshPending = false
-    private var yMusicArtChanged = false
-    private val refreshYMusic = Runnable {
-        yMusicRefreshPending = false
-        // Media3 publishes metadata and state separately. Read the latest pair after both
-        // callbacks have had a chance to arrive, not an old callback delivered after a poll.
+    private var refreshPending = false
+    private var artworkChanged = false
+    private val refreshSnapshot = Runnable {
+        refreshPending = false
         val controller = attached ?: return@Runnable
-        if (isYMusicPackage(controller.packageName)) {
-            val force = yMusicArtChanged
-            yMusicArtChanged = false
-            updateFrom(controller, readMetadata = true, force = force)
-        }
+        val force = artworkChanged
+        artworkChanged = false
+        updateFrom(controller, readMetadata = true, force = force)
     }
     private val yMusicTick = object : Runnable {
         override fun run() {
@@ -40,7 +42,7 @@ class MediaTracker(ctx: Context) {
             if (!running || !isYMusicPackage(controller.packageName)) return
             // Playback and in-player seeks can be updated while Lyrics Widget is in the
             // background. Refresh timing faster without polling artwork or the session list.
-            updateFrom(controller, readMetadata = false)
+            if (!refreshPending) updateFrom(controller, readMetadata = false)
             handler.postDelayed(this, 500L)
         }
     }
@@ -54,24 +56,12 @@ class MediaTracker(ctx: Context) {
     private fun callbackFor(controller: MediaController) = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             if (attached !== controller) return
-            if (isYMusicPackage(controller.packageName)) {
-                // MediaMetadata.equals need not account for a new artwork bitmap.
-                yMusicArtChanged = true
-                queueYMusicRefresh()
-            } else {
-                meta = metadata
-                publish()
-            }
+            artworkChanged = true
+            queueSnapshot()
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            if (attached !== controller) return
-            if (isYMusicPackage(controller.packageName)) {
-                queueYMusicRefresh()
-            } else {
-                this@MediaTracker.state = state
-                publish()
-            }
+            if (attached === controller) queueSnapshot()
         }
 
         override fun onSessionDestroyed() {
@@ -79,11 +69,11 @@ class MediaTracker(ctx: Context) {
         }
     }
 
-    private fun queueYMusicRefresh() {
-        // One message per burst, bounded even if the player publishes continuously.
-        if (yMusicRefreshPending) return
-        yMusicRefreshPending = true
-        handler.postDelayed(refreshYMusic, 35L)
+    private fun queueSnapshot() {
+        // Read the current state, not queued callback payloads from a previous track.
+        if (refreshPending) return
+        refreshPending = true
+        handler.postDelayed(refreshSnapshot, 60L)
     }
 
     fun start() {
@@ -118,20 +108,26 @@ class MediaTracker(ctx: Context) {
 
     fun refresh() = poll(false)
 
-    private fun isPlaying(c: MediaController): Boolean =
-        c.playbackState?.state == PlaybackState.STATE_PLAYING
+    internal fun localPlayback(controller: MediaController?) {
+        localAudio = controller
+        refresh()
+    }
 
     private fun isStarting(state: Int?): Boolean =
         state == PlaybackState.STATE_BUFFERING || state == PlaybackState.STATE_CONNECTING
 
     private fun repick(list: List<MediaController>?) {
         if (!running) return
-        val l = list ?: emptyList()
-        val best = l.firstOrNull { isPlaying(it) }
-            ?: l.firstOrNull { isStarting(it.playbackState?.state) }
-            // Keep the current paused session, but do not replace it with an unrelated
-            // stale player if Android temporarily drops it when the screen is locked.
-            ?: l.firstOrNull { it.sessionToken == attached?.sessionToken }
+        val choices = listOfNotNull(localAudio) + list.orEmpty().filterNot { it.packageName == ownPackage }
+        val candidates = JSONArray()
+        choices.forEach { c ->
+            val status = c.playbackState?.state
+            candidates.put(JSONObject().put("local", c === localAudio)
+                .put("playing", status == PlaybackState.STATE_PLAYING).put("starting", isStarting(status))
+                .put("attached", c.sessionToken == attached?.sessionToken))
+        }
+        val best = (NativeLyrics.call("pickSession", "choices" to candidates) as? Number)?.toInt()
+            ?.let(choices::getOrNull)
         if (best == null) {
             detach()
             LyricsStore.noPlayer()
@@ -140,7 +136,7 @@ class MediaTracker(ctx: Context) {
         if (attached?.sessionToken != best.sessionToken) {
             attach(best)
         } else {
-            updateFrom(best, readMetadata = true)
+            if (!refreshPending) attached?.let { updateFrom(it, readMetadata = true) }
         }
     }
 
@@ -170,10 +166,12 @@ class MediaTracker(ctx: Context) {
     }
 
     private fun detach() {
-        handler.removeCallbacks(refreshYMusic)
+        handler.removeCallbacks(refreshSnapshot)
+        handler.removeCallbacks(settlePosition)
+        transition.reset()
         handler.removeCallbacks(yMusicTick)
-        yMusicRefreshPending = false
-        yMusicArtChanged = false
+        refreshPending = false
+        artworkChanged = false
         yMusicTrack = null
         yMusicClock.reset()
         callback?.let { cb ->
@@ -202,7 +200,7 @@ class MediaTracker(ctx: Context) {
 
         val s = state
         val playing = s?.state == PlaybackState.STATE_PLAYING
-        if (playing && Prefs.saveHistory) SongHistory.observe(title, artist,
+        if (playing && controller.packageName != ownPackage && Prefs.saveHistory) SongHistory.observe(title, artist,
             m?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(), controller.packageName,
             m?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty(), art,
             m?.getString(MediaMetadata.METADATA_KEY_ART_URI)
@@ -220,7 +218,16 @@ class MediaTracker(ctx: Context) {
         val speed = s?.playbackSpeed?.takeIf { it.isFinite() && it > 0f }?.toDouble()
             ?: if (usingYMusic) yMusicClock.lastRate else 1.0
         val now = SystemClock.elapsedRealtime()
-        val estimated = if (usingYMusic) {
+        val track = listOf(m?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty(), title, artist)
+        val sample = s?.let { TrackTransition.Sample(it.lastPositionUpdateTime, it.position, it.state) }
+        val fresh = transition.usable(track, sample, now)
+        if (!fresh && sample != null && title.isNotEmpty()) {
+            handler.removeCallbacks(settlePosition)
+            handler.postDelayed(settlePosition, 350L)
+        } else {
+            handler.removeCallbacks(settlePosition)
+        }
+        val estimated = if (!fresh) null else if (usingYMusic) {
             yMusicClock.observe(s?.position ?: -1L, s?.lastPositionUpdateTime ?: 0L, now,
                 playing, isStarting(s?.state), speed)
         } else if (s != null && s.position >= 0) {
@@ -229,6 +236,7 @@ class MediaTracker(ctx: Context) {
         val known = estimated != null
         val pos = (estimated ?: 0.0).coerceIn(0.0, if (dur > 0.0) dur else Double.POSITIVE_INFINITY)
         LyricsStore.onMedia(title.isNotEmpty(), title, artist, art, dur, pos, known, playing, speed,
-            isStarting(s?.state))
+            isStarting(s?.state), m?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
+            m?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty())
     }
 }

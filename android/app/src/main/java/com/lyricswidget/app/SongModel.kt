@@ -10,21 +10,20 @@ internal data class PlayedSong(val title: String, val artist: String, val album:
     val query get() = listOf(title, artist).filter(String::isNotBlank).joinToString(" ")
 }
 
-/** Latest play wins; late metadata with no picture must not erase older art. */
+/** Rust selects the retained rows and cover/URI source indices, without copying bitmap data. */
 internal fun mergeSongs(incoming: List<PlayedSong>, old: List<PlayedSong>): List<PlayedSong> {
-    val sorted = (incoming + old).sortedByDescending { it.playedAt }
-    val covers = sorted.filter { it.cover.isNotEmpty() }.groupBy { it.identity }
-    return sorted.distinctBy { it.identity }.take(50).map { entry ->
-        val older = sorted.firstOrNull { it.identity == entry.identity && it.mediaId == entry.mediaId && it.mediaUri.isNotBlank() }
-        entry.copy(cover = entry.cover.ifEmpty { covers[entry.identity]?.firstOrNull()?.cover.orEmpty() },
-            mediaUri = entry.mediaUri.ifEmpty { older?.mediaUri.orEmpty() })
+    val input = incoming + old
+    val rows = AndroidDomain.array("merge", "songs" to AndroidDomain.songs(input))
+    return (0 until rows.length()).map { i ->
+        val row = rows.getJSONArray(i)
+        input[row.getInt(0)].copy(
+            cover = if (row.isNull(1)) "" else input[row.getInt(1)].cover,
+            mediaUri = if (row.isNull(2)) "" else input[row.getInt(2)].mediaUri)
     }
 }
 
-internal fun searchSongs(songs: List<PlayedSong>, query: String): List<PlayedSong> {
-    val terms = query.trim().split(Regex("""\s+""")).filter(String::isNotEmpty)
-    return songs.filter { song ->
-        val haystack = listOf(song.title, song.artist, song.album).joinToString(" ")
-        terms.all { haystack.contains(it, ignoreCase = true) }
-    }
-}
+internal fun searchSongs(songs: List<PlayedSong>, query: String): List<PlayedSong> =
+    AndroidDomain.indices(AndroidDomain.array("search", "songs" to AndroidDomain.songs(songs),
+        "query" to query)).map(songs::get)
+
+internal fun artworkLookupTitle(title: String): String = AndroidDomain.value("artTitle", "value" to title) as String

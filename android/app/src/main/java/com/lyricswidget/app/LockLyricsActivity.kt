@@ -50,7 +50,6 @@ class LockLyricsActivity : Activity() {
             setPadding(dp(12), dp(26), dp(12), dp(12))
         }
         card = LyricsCard(this, lockDisplay = true).apply {
-            onClose = { LyricsStore.dismiss(); finish() }
             onPrev = { LyricsStore.prev() }
             onNext = { LyricsStore.next() }
             onToggle = { LyricsStore.toggle() }

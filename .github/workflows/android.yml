@@ -3,7 +3,7 @@ name: Android build check
 on:
   push:
     branches: [main]
-    paths: ['android/**', '.github/workflows/android.yml']
+    paths: ['android/**', 'lyrics-core/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -21,6 +21,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Install Android Rust targets and pinned cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Verify Android JNI on the host
+        run: |
+          cargo test --locked --manifest-path lyrics-core/Cargo.toml --features jvm-test --lib android::
+          sh tests/android_native_jni_smoke.sh
+      - name: Install NDK
+        run: sdkmanager 'ndk;27.2.12479018' 'build-tools;34.0.0'
       - name: Check Android debug build
         working-directory: android
         run: gradle assembleDebug --no-daemon
+      - name: Verify APK contains the Rust engine and a valid signature
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/liblyra_core.so"
+          done
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | grep -F "package: name='com.lyricswidget.app.release.qa.rust'"

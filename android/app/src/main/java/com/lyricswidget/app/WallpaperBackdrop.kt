@@ -10,67 +10,96 @@ import androidx.core.view.WindowCompat
 import java.util.function.Consumer
 
 /** Use the system wallpaper surface, not a copied bitmap or a gradient. */
-internal class WallpaperBackdrop(private val activity: Activity, private val surface: Int, private val mode: String, private val showPhoto: (Boolean) -> Unit) {
+internal class WallpaperBackdrop(
+    private val activity: Activity,
+    private val surface: Int,
+    initialMode: BackdropMode,
+    private val showPhoto: (Boolean) -> Unit
+) {
     private val window get() = activity.window
-    private val wantsBlur = mode == "blur"
-    private var available = false
+    private var mode = initialMode
+    private var attached = false
+    private var observingBlur = false
+    private var blurAvailable = false
     private var hasPhoto = false
     private val blurListener = Consumer<Boolean> { enabled ->
-        if (Build.VERSION.SDK_INT >= 31) updateBlur(enabled)
+        if (attached && observingBlur && mode == BackdropMode.BLURRED && Build.VERSION.SDK_INT >= 31) {
+            updateBlur(enabled)
+        }
     }
 
     fun attach() {
-        if (mode == "blur" || mode == "transparent") {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            window.setBackgroundDrawable(ColorDrawable(surface.withAlpha(if (wantsBlur) 0.62f else 0.48f)))
-            window.setFormat(PixelFormat.TRANSLUCENT)
-        }
+        if (attached) return
+        attached = true
+        // Allocate the alpha-capable app surface once, during onCreate, even for Off. Off
+        // stays visually opaque. Enabling Transparent later must not replace the surface.
+        window.setFormat(PixelFormat.TRANSLUCENT)
+        applyWindowMode()
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = luminance(surface) > 0.55
             isAppearanceLightNavigationBars = luminance(surface) > 0.55
         }
-        val bar = if (mode == "solid" || mode == "photo") surface else surface.withAlpha(0.38f)
-        window.statusBarColor = bar
-        window.navigationBarColor = bar
-        if (wantsBlur && Build.VERSION.SDK_INT >= 31) {
+        if (mode == BackdropMode.BLURRED && Build.VERSION.SDK_INT >= 31) {
             updateBlur(window.windowManager.isCrossWindowBlurEnabled)
+            observingBlur = true
             window.windowManager.addCrossWindowBlurEnabledListener(activity.mainExecutor, blurListener)
         }
     }
 
-    fun setPhotoAvailable(present: Boolean) {
-        hasPhoto = present
-        renderPhoto()
+    fun applyLiveMode(next: BackdropMode) {
+        check(attached && next.canApplyInPlace)
+        if (mode == next) return
+        stopBlurListener()
+        mode = next
+        blurAvailable = false
+        hasPhoto = false
+        applyWindowMode()
     }
 
-    private fun renderPhoto() {
-        val usePhoto = hasPhoto && (mode == "photo" || wantsBlur && !available)
-        showPhoto(usePhoto)
-        if (mode != "solid") {
-            val bar = if (usePhoto || mode == "photo") surface else surface.withAlpha(0.38f)
-            window.statusBarColor = bar
-            window.navigationBarColor = bar
-        }
+    private fun applyWindowMode() {
+        val showWallpaper = WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER
+        val blurBehind = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+        // Wallpaper and blur flags must both be reset when leaving a photo or blur mode.
+        window.setFlags(if (mode.showSystemWallpaper) showWallpaper else 0, showWallpaper or blurBehind)
+        updateTintAndPhoto()
+    }
+
+    fun setPhotoAvailable(present: Boolean) {
+        if (!attached || !mode.needsPhotoLayer) return
+        hasPhoto = present
+        updateTintAndPhoto()
+    }
+
+    private fun updateTintAndPhoto() {
+        val visiblePhoto = mode.showLocalPhoto(hasPhoto, blurAvailable)
+        window.setBackgroundDrawable(ColorDrawable(surface.withAlpha(mode.backgroundOpacity(blurAvailable))))
+        showPhoto(visiblePhoto)
+        val bar = surface.withAlpha(mode.barOpacity(visiblePhoto))
+        window.statusBarColor = bar
+        window.navigationBarColor = bar
     }
 
     @RequiresApi(31)
     private fun updateBlur(enabled: Boolean) {
-        available = enabled
+        blurAvailable = enabled
         if (enabled) {
             window.attributes = window.attributes.apply { blurBehindRadius = activity.dp(32) }
             window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         }
-        // Give clear mode enough tint for contrast when Android turns blur off.
-        window.setBackgroundDrawable(ColorDrawable(surface.withAlpha(if (enabled) 0.46f else 0.62f)))
-        window.setFormat(PixelFormat.TRANSLUCENT)
-        renderPhoto()
+        updateTintAndPhoto()
+    }
+
+    private fun stopBlurListener() {
+        if (observingBlur && Build.VERSION.SDK_INT >= 31) {
+            observingBlur = false
+            window.windowManager.removeCrossWindowBlurEnabledListener(blurListener)
+        }
     }
 
     fun detach() {
-        if (wantsBlur && Build.VERSION.SDK_INT >= 31) {
-            window.windowManager.removeCrossWindowBlurEnabledListener(blurListener)
-        }
+        attached = false
+        stopBlurListener()
     }
 }

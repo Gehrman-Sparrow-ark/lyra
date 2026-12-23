@@ -9,69 +9,112 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal object SongPlayer {
-    private const val SPOTIFY = "com.spotify.music"
-    private const val YOUTUBE_MUSIC = "com.google.android.apps.youtube.music"
-    private val yMusicPackages = listOf("io.ymusic.android", "com.kapp.youtube.final", "io.ymusic.android.debug")
+    private val rexPackages = setOf("xyz.mpv.rex", "xyz.mpv.rex.preview")
     private enum class Route { RESUME, QUEUE, ID, URI, SEARCH }
     private data class Command(val route: Route, val send: () -> Unit)
-    private val successfulRoute = mutableMapOf<String, Route>()
     private var watch: (() -> Unit)? = null
     private var notice: Toast? = null
+    private var warmup: Runnable? = null
 
-    fun cancelPending() {
+    fun customPackage(key: String): String? = key.takeIf { it.startsWith("custom:") }
+        ?.removePrefix("custom:")?.takeIf(::musicPackageName)
+
+    private fun sessions(activity: Activity): List<MediaController> = runCatching {
+        activity.getSystemService(MediaSessionManager::class.java)
+            ?.getActiveSessions(ComponentName(activity, LyricsService::class.java)).orEmpty()
+    }.getOrDefault(emptyList())
+
+    @Suppress("DEPRECATION")
+    fun availablePlayers(activity: Activity): List<String> {
+        val audio = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://media/external/audio/media/1"), "audio/*")
+        val handlers = activity.packageManager.queryIntentActivities(audio, 0).map { it.activityInfo.packageName }
+        val browsers = activity.packageManager.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
+            .map { it.serviceInfo.packageName }
+        val candidates = sessions(activity).map { it.packageName } + SongHistory.songs.map { it.player } +
+            handlers + browsers + rexPackages.filter { isInstalled(activity, it) }
+        return AndroidDomain.strings(AndroidDomain.array("availablePlayers", "self" to activity.packageName,
+            "players" to JSONArray(candidates))).sortedBy { playerLabel(activity, it).lowercase(java.util.Locale.ROOT) }
+    }
+
+    @Suppress("DEPRECATION")
+    fun playerLabel(activity: Activity, pkg: String): String = runCatching {
+        activity.packageManager.getApplicationInfo(pkg, 0).loadLabel(activity.packageManager).toString()
+    }.getOrDefault(pkg)
+
+    fun cancelPending(keepWarmup: Boolean = false) {
+        if (!keepWarmup) {
+            warmup?.let(LibraryIo.main::removeCallbacks)
+            warmup = null
+        }
         watch?.invoke()
         watch = null
         notice?.cancel()
         notice = null
     }
 
-    fun play(activity: Activity, saved: SavedSong, allowLaunch: Boolean) {
+    private fun preferredPackages(saved: SavedSong): List<String> =
+        AndroidDomain.strings(AndroidDomain.array("preferredPackages",
+            "preferred" to JSONArray(Prefs.preferredPlayers), "added" to JSONArray(Prefs.addedPlayers),
+            "players" to JSONArray(saved.variants.map { it.player })))
+
+    fun rexReplay(saved: SavedSong) = preferredPackages(saved).firstOrNull() in rexPackages
+
+    fun play(activity: Activity, saved: SavedSong, allowLaunch: Boolean, rexUnavailable: () -> Unit) {
         cancelPending()
-        val manager = activity.getSystemService(MediaSessionManager::class.java)
-        val sessions = runCatching {
-            manager?.getActiveSessions(ComponentName(activity, LyricsService::class.java)).orEmpty()
-        }.getOrDefault(emptyList())
-        val preferred = when (Prefs.preferredPlayer) {
-            "spotify" -> listOf(SPOTIFY)
-            "youtube" -> listOf(YOUTUBE_MUSIC)
-            "ymusic" -> yMusicPackages
-            else -> saved.variants.map { it.player }.filter { it.isNotBlank() }.distinct()
+        val sessions = sessions(activity)
+        val preferred = preferredPackages(saved)
+        val variants = sessions.map { it.packageName }.distinct().filter { it in preferred }
+            .associateWith { saved.forPlayer(it) ?: saved.display }
+        val candidates = JSONArray()
+        sessions.forEach { controller ->
+            val pkg = controller.packageName
+            val song = variants[pkg]
+            val isUsable = song != null && usable(controller)
+            candidates.put(JSONObject().put("pkg", pkg).put("usable", isUsable)
+                .put("same", isUsable && song != null && sameSong(controller, song))
+                .put("playing", isUsable && controller.playbackState?.state == PlaybackState.STATE_PLAYING))
         }
-        val session = sessions.firstOrNull { it.packageName in preferred && usable(it.playbackState?.state) }
+        val choice = AndroidDomain.value("sessionChoice", "preferred" to JSONArray(preferred),
+            "installed" to JSONArray(preferred.filter { isInstalled(activity, it) }), "sessions" to candidates) as JSONObject
+        val session = if (choice.isNull("session")) null else sessions[choice.getInt("session")]
+        val target = if (choice.isNull("target")) null else choice.getString("target")
         if (session == null) {
-            if (allowLaunch) {
-                val target = preferred.firstOrNull { isInstalled(activity, it) }
-                    ?: preferred.firstOrNull().takeIf { Prefs.preferredPlayer == "original" }
-                if (target == null) report(activity, "Your preferred music player isn’t installed.")
-                else coldStart(activity, saved, target)
-            } else report(activity, "Tap the cover to open your preferred player.")
+            if (target in rexPackages) rexUnavailable()
+            else if (allowLaunch && target != null) coldStart(activity, saved, target)
+            else report(activity, if (target == null) "No music player was saved for this song." else "Tap the cover to open your player.")
             return
         }
-        val raw = saved.forPlayer(session.packageName)
-        val song = raw ?: saved.display.copy(player = session.packageName, mediaId = "", mediaUri = "")
-        SessionRequest(activity, session, song, saved.display).start()
+        SessionRequest(activity, session, targetSong(saved, session.packageName), saved.display,
+            fallback = { if (session.packageName in rexPackages) rexUnavailable()
+                else if (allowLaunch) coldStart(activity, saved, session.packageName)
+                else report(activity, "Tap the cover to open your player.") }).start()
     }
 
-    private fun usable(state: Int?) = state != null && state != PlaybackState.STATE_NONE &&
-        state != PlaybackState.STATE_STOPPED && state != PlaybackState.STATE_ERROR
+    private fun targetSong(saved: SavedSong, pkg: String): PlayedSong = saved.forPlayer(pkg)
+        ?: saved.display.copy(player = pkg, mediaId = "", mediaUri = "")
+
+    private fun usable(c: MediaController): Boolean = c.playbackState?.let {
+        it.state != PlaybackState.STATE_ERROR && (it.actions != 0L || it.state == PlaybackState.STATE_PLAYING)
+    } == true
 
     @Suppress("DEPRECATION")
     private fun isInstalled(activity: Activity, pkg: String): Boolean = runCatching {
         activity.packageManager.getApplicationInfo(pkg, 0).enabled
-    }.getOrDefault(false) || runCatching {
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
-        launcher.resolveActivity(activity.packageManager) != null
     }.getOrDefault(false)
 
     private class SessionRequest(
-        val activity: Activity, val session: MediaController, val song: PlayedSong, val display: PlayedSong
+        val activity: Activity, val session: MediaController, val song: PlayedSong, val display: PlayedSong,
+        val afterLaunch: Boolean = false, val fallback: () -> Unit
     ) {
         val transport = session.transportControls
         val actions = session.playbackState?.actions ?: 0L
@@ -91,9 +134,6 @@ internal object SongPlayer {
 
         fun supports(action: Long) = actions and action != 0L
         fun start() {
-            if (sameAtStart && session.playbackState?.state == PlaybackState.STATE_PLAYING) return
-            if (sameAtStart && supports(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE))
-                commands.add(Command(Route.RESUME) { transport.play() })
             val queueId = if (!sameAtStart && supports(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM))
                 runCatching {
                     session.queue?.filter {
@@ -101,16 +141,25 @@ internal object SongPlayer {
                         matchesReplayTrack(song, session.packageName, item.mediaId, item.title?.toString(), item.subtitle?.toString())
                     }?.singleOrNull()?.queueId
                 }.getOrNull() else null
-            if (queueId != null) commands.add(Command(Route.QUEUE) { transport.skipToQueueItem(queueId) })
-            if (song.mediaId.isNotBlank() && supports(PlaybackState.ACTION_PLAY_FROM_MEDIA_ID))
-                commands.add(Command(Route.ID) { transport.playFromMediaId(song.mediaId, null) })
             val exactUri = if (supports(PlaybackState.ACTION_PLAY_FROM_URI)) mediaUri(song, session.packageName) else null
-            if (exactUri != null) commands.add(Command(Route.URI) { transport.playFromUri(exactUri, null) })
-            if (!sameAtStart && supports(PlaybackState.ACTION_PLAY_FROM_SEARCH))
-                commands.add(Command(Route.SEARCH) { transport.playFromSearch(display.query, hints(display)) })
-            // The last confirmed route for this player goes first, after exact queue/resume actions.
-            commands.sortBy { if (it.route in setOf(Route.RESUME, Route.QUEUE)) 0
-                else if (it.route == successfulRoute[session.packageName]) 1 else 2 }
+            val plan = AndroidDomain.value("routePlan", "pkg" to session.packageName, "same" to sameAtStart,
+                "playing" to (session.playbackState?.state == PlaybackState.STATE_PLAYING),
+                "canResume" to supports(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE),
+                "hasQueue" to (queueId != null),
+                "hasId" to (song.mediaId.isNotBlank() && supports(PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)),
+                "hasUri" to (exactUri != null), "canSearch" to supports(PlaybackState.ACTION_PLAY_FROM_SEARCH)) as JSONObject
+            if (plan.getBoolean("alreadyPlaying")) return
+            for (name in AndroidDomain.strings(plan.getJSONArray("routes"))) {
+                val route = Route.valueOf(name)
+                val send: () -> Unit = when (route) {
+                    Route.RESUME -> ({ transport.play() })
+                    Route.QUEUE -> ({ transport.skipToQueueItem(checkNotNull(queueId)) })
+                    Route.ID -> ({ transport.playFromMediaId(song.mediaId, null) })
+                    Route.URI -> ({ transport.playFromUri(checkNotNull(exactUri), null) })
+                    Route.SEARCH -> ({ transport.playFromSearch(display.query, hints(display)) })
+                }
+                commands.add(Command(route, send))
+            }
             if (commands.isEmpty()) { fail(); return }
             watch = ::close
             registered = runCatching { session.registerCallback(controllerCallback, LibraryIo.main) }.isSuccess
@@ -125,7 +174,7 @@ internal object SongPlayer {
         }
 
         private fun valid() = active && !activity.isFinishing && !activity.isDestroyed &&
-            (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != false
+            (afterLaunch || (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != false)
 
         private fun advance() {
             if (!valid()) { close(); return }
@@ -145,24 +194,23 @@ internal object SongPlayer {
             if (!valid() || index !in commands.indices) return false
             if (!sameSong(session, song)) return false
             val state = session.playbackState
-            when (state?.state) {
-                PlaybackState.STATE_PLAYING -> {
-                    val route = commands[index].route
-                    if (route !in setOf(Route.RESUME, Route.QUEUE)) successfulRoute[session.packageName] = route
-                    close()
-                    return true
-                }
-                PlaybackState.STATE_PAUSED -> {
-                    if (!resumedTarget && commands[index].route == Route.QUEUE &&
-                        state.actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L) {
-                        resumedTarget = true
-                        runCatching { transport.play() }
-                    }
-                }
+            val decision = AndroidDomain.value("playbackVerify", "pkg" to session.packageName, "same" to true,
+                "route" to commands[index].route.name, "playing" to (state?.state == PlaybackState.STATE_PLAYING),
+                "paused" to (state?.state == PlaybackState.STATE_PAUSED), "alreadyResumed" to resumedTarget,
+                "canResume" to (((state?.actions ?: 0L) and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)) != 0L),
+                "graceSet" to grace) as JSONObject
+            if (decision.optBoolean("complete")) {
+                close()
+                return true
             }
-            if (!grace) {
+            if (decision.optBoolean("resume")) {
+                resumedTarget = true
+                runCatching { transport.play() }
+            }
+            val graceMs = decision.optLong("grace")
+            if (graceMs > 0L) {
                 grace = true
-                timer(4_000) {
+                timer(graceMs) {
                     if (sameSong(session, song) && session.playbackState?.state == PlaybackState.STATE_PLAYING) verify()
                     else if (sameSong(session, song)) fail()
                     else advance()
@@ -181,8 +229,9 @@ internal object SongPlayer {
         }
 
         private fun fail() {
-            if (valid()) report(activity, "This player didn’t start the song in the background.")
+            val notify = valid()
             close()
+            if (notify) fallback()
         }
     }
 
@@ -193,30 +242,71 @@ internal object SongPlayer {
 
         val searchPlay = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtras(hints(display))
             .putExtra(SearchManager.QUERY, display.query)
-        if (start(searchPlay)) return
-
-        val exact = raw?.let { mediaUri(it, target) } ?: if (target == YOUTUBE_MUSIC || isYMusicPackage(target)) {
-            saved.variants.firstNotNullOfOrNull {
-                if (it.player == YOUTUBE_MUSIC || isYMusicPackage(it.player)) mediaUri(it, target) else null
+        val plan = AndroidDomain.value("coldPlan", "target" to target, "query" to display.query,
+            "song" to raw?.let(AndroidDomain::song), "variants" to AndroidDomain.songs(saved.variants)) as JSONObject
+        for (route in AndroidDomain.strings(plan.getJSONArray("routes"))) {
+            when (route) {
+                "exact" -> {
+                    val exact = Uri.parse(plan.getString("uri"))
+                    val view = Intent(Intent.ACTION_VIEW, exact)
+                    if (plan.getBoolean("audioType")) view.setDataAndType(exact, "audio/*")
+                    if (start(view)) return
+                }
+                "play_search" -> if (start(searchPlay)) return
+                "search" -> if (start(Intent(Intent.ACTION_SEARCH).putExtra(SearchManager.QUERY, display.query))) return
+                "results" -> if (start(Intent(Intent.ACTION_VIEW, Uri.parse(plan.getString("searchUrl"))))) {
+                    report(activity, "Choose the song in the player’s results.")
+                    return
+                }
+                "launcher" -> if (openPlayer(activity, target)) {
+                    waitForPlayer(activity, saved, target)
+                    return
+                }
             }
-        } else null
-        if (exact != null && start(Intent(Intent.ACTION_VIEW, exact))) return
-        if (start(Intent(Intent.ACTION_SEARCH).putExtra(SearchManager.QUERY, display.query))) return
+        }
+        report(activity, "Couldn’t open ${playerLabel(activity, target)}.")
+    }
 
-        val query = Uri.encode(display.query)
-        val searchUrl = when {
-            target == SPOTIFY -> "https://open.spotify.com/search/$query"
-            target == YOUTUBE_MUSIC -> "https://music.youtube.com/search?q=$query"
-            isYMusicPackage(target) -> "https://www.youtube.com/results?search_query=$query"
-            else -> null
+    private fun openPlayer(activity: Activity, target: String): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 && runCatching {
+                val sender = activity.packageManager.getLaunchIntentSenderForPackage(target)
+                activity.startIntentSender(sender, null, 0, 0, 0)
+            }.isSuccess) return true
+        // The launcher intent includes the actual exported activity or alias, not a guessed class.
+        val launch = runCatching { activity.packageManager.getLaunchIntentForPackage(target) }.getOrNull()
+        if (launch != null && runCatching { activity.startActivity(launch) }.isSuccess) return true
+        return sessions(activity).filter { it.packageName == target }.any { session ->
+            runCatching {
+                val intent = session.sessionActivity
+                if (intent?.creatorPackage != target || (Build.VERSION.SDK_INT >= 31 && !intent.isActivity)) false
+                else { intent.send(); true }
+            }.getOrDefault(false)
         }
-        if (searchUrl != null && start(Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)))) {
-            report(activity, "Choose the song in the player’s results.")
-            return
+    }
+
+    private fun waitForPlayer(activity: Activity, saved: SavedSong, target: String) {
+        val song = targetSong(saved, target)
+        val until = android.os.SystemClock.elapsedRealtime() + 3_000
+        val manual = {
+            report(activity, "Player opened. Select ${saved.display.title} to play it.")
         }
-        val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        if (start(launch)) report(activity, "Search in the player for ${display.title}.")
-        else report(activity, "Couldn’t open the preferred player.")
+        val check = object : Runnable {
+            override fun run() {
+                if (warmup !== this || activity.isDestroyed || activity.isFinishing) return
+                val session = sessions(activity).firstOrNull { it.packageName == target && usable(it) }
+                if (session != null) {
+                    warmup = null
+                    SessionRequest(activity, session, song, saved.display, afterLaunch = true, fallback = manual).start()
+                } else if (android.os.SystemClock.elapsedRealtime() < until) {
+                    LibraryIo.main.postDelayed(this, 240L)
+                } else {
+                    warmup = null
+                    manual()
+                }
+            }
+        }
+        warmup = check
+        LibraryIo.main.postDelayed(check, 240L)
     }
 
     private fun hints(song: PlayedSong) = Bundle().apply {
@@ -225,16 +315,8 @@ internal object SongPlayer {
         putString(MediaStore.EXTRA_MEDIA_ARTIST, song.artist)
     }
 
-    private fun mediaUri(song: PlayedSong, target: String): Uri? = when {
-        target == SPOTIFY -> (spotifyReplayId(song.mediaUri) ?: spotifyReplayId(song.mediaId))?.let {
-            Uri.parse("spotify:track:$it")
-        }
-        target == YOUTUBE_MUSIC || isYMusicPackage(target) ->
-            (youtubeReplayId(song.mediaUri) ?: youtubeReplayId(song.mediaId))?.let {
-                Uri.parse("https://www.youtube.com/watch?v=$it")
-            }
-        else -> null
-    }
+    private fun mediaUri(song: PlayedSong, target: String): Uri? =
+        (AndroidDomain.value("playerUri", "song" to AndroidDomain.song(song), "target" to target) as? String)?.let(Uri::parse)
 
     private fun sameSong(session: MediaController, song: PlayedSong): Boolean {
         val m = session.metadata ?: return false

@@ -12,3 +12,7 @@ dist/
 *.jks
 *.keystore
 keystore.properties
+
+/lyrics-core/target/
+/windows/lyra_core.dll
+!/lyrics-core/src/

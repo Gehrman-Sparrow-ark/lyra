@@ -25,13 +25,11 @@ internal object LibraryIo {
 private fun PlayedSong.toJson() = JSONObject().put("title", title).put("artist", artist).put("album", album)
     .put("player", player).put("mediaId", mediaId).put("playedAt", playedAt).put("cover", cover).put("mediaUri", mediaUri)
 
-private fun songFromJson(obj: JSONObject, checkCover: Boolean): PlayedSong {
-    val title = obj.getString("title").also { require(it.isNotBlank() && it.length <= 512) }
-    fun field(key: String) = obj.optString(key).also { require(it.length <= 512) }
-    val cover = obj.optString("cover")
-    require(cover.length <= 220_000 && (!checkCover || cover.isEmpty() || decodeCover(cover) != null))
-    return PlayedSong(title, field("artist"), field("album"), field("player"), field("mediaId"),
-        obj.getLong("playedAt").coerceIn(0, System.currentTimeMillis()), cover, field("mediaUri"))
+private fun validatedSongFromJson(obj: JSONObject, checkCover: Boolean): PlayedSong {
+    val cover = obj.getString("cover")
+    require(!checkCover || cover.isEmpty() || decodeCover(cover) != null)
+    return PlayedSong(obj.getString("title"), obj.getString("artist"), obj.getString("album"),
+        obj.getString("player"), obj.getString("mediaId"), obj.getLong("playedAt"), cover, obj.getString("mediaUri"))
 }
 
 internal fun PlayedSong.coverBitmap(): Bitmap? = decodeCover(cover)
@@ -49,6 +47,7 @@ private fun decodeCover(encoded: String): Bitmap? {
 }
 
 internal object SongHistory {
+    private val historyWorker = Executors.newSingleThreadExecutor()
     private lateinit var resolver: ContentResolver
     private lateinit var file: AtomicFile
     val listeners = linkedSetOf<() -> Unit>()
@@ -58,13 +57,15 @@ internal object SongHistory {
     private var lastArt: Bitmap? = null
     private var lastUri: String? = null
     private var epoch = 0
+    private var hiddenTrack: List<String>? = null
+    private val pendingSaves = mutableMapOf<Any, String>()
 
     fun init(context: Context) {
         if (::file.isInitialized) return
         resolver = context.applicationContext.contentResolver
         file = AtomicFile(File(context.noBackupFilesDir, "song-history.json"))
         val initialEpoch = epoch
-        LibraryIo.worker.execute {
+        historyWorker.execute {
             val saved = try { decode(JSONArray(file.readFully().toString(Charsets.UTF_8)), checkCover = false) }
                         catch (_: Exception) { emptyList() }
             LibraryIo.main.post {
@@ -76,25 +77,30 @@ internal object SongHistory {
         }
     }
 
-    fun endTrack() { last = null; lastArt = null; lastUri = null }
+    fun endTrack() { last = null; lastArt = null; lastUri = null; hiddenTrack = null }
 
     fun observe(title: String, artist: String, album: String, player: String, mediaId: String, art: Bitmap?, artUri: String?, mediaUri: String?) {
         if (!::file.isInitialized || title.isBlank()) return
         val song = PlayedSong(title.take(512), artist.take(512), album.take(512),
             player.take(512), mediaId.take(512), System.currentTimeMillis(), mediaUri = mediaUri.orEmpty().take(512))
         val localUri = artUri?.takeIf { art == null && it.startsWith("content://") }
-        if (song.identity == last?.identity && song.mediaId == last?.mediaId &&
-            song.album == last?.album && song.mediaUri == last?.mediaUri && (art == null || art === lastArt) &&
-            (localUri == null || localUri == lastUri)) return
-        val same = song.identity == last?.identity
-        val artChanged = art != null && (!same || art !== lastArt)
-        val uriChanged = localUri != null && (!same || localUri != lastUri)
+        val decision = AndroidDomain.value("observeHistory", "song" to AndroidDomain.song(song),
+            "last" to last?.let(AndroidDomain::song), "hidden" to hiddenTrack?.let { JSONArray(it) },
+            "artPresent" to (art != null), "sameArt" to (art === lastArt), "uri" to localUri, "lastUri" to lastUri)
+            as JSONObject
+        if (decision.getBoolean("hidden")) return
+        hiddenTrack = null
+        if (decision.getBoolean("unchanged")) return
+        val same = decision.getBoolean("same")
+        val artChanged = decision.getBoolean("artChanged")
+        val uriChanged = decision.getBoolean("uriChanged")
         if (!same || art != null) lastArt = art
         if (!same || localUri != null) lastUri = localUri
         last = song
-        val snapshot = epoch
+        val token = Any()
+        pendingSaves[token] = decision.getString("catalogId")
         val thumbSource = art.takeIf { artChanged }
-        LibraryIo.worker.execute {
+        historyWorker.execute {
             val cover = try {
                 (thumbSource ?: localUri?.takeIf { uriChanged }?.let(::loadLocalCover))?.let {
                     val scale = 256.0 / maxOf(it.width, it.height)
@@ -107,7 +113,7 @@ internal object SongHistory {
                 }.orEmpty()
             } catch (_: Exception) { "" }
             LibraryIo.main.post {
-                if (snapshot == epoch && Prefs.saveHistory) {
+                if (pendingSaves.remove(token) != null && Prefs.saveHistory) {
                     songs = mergeSongs(listOf(song.copy(cover = cover)), songs)
                     persist()
                 }
@@ -128,8 +134,19 @@ internal object SongHistory {
 
     fun clear() {
         epoch++
+        pendingSaves.clear()
         endTrack()
         songs = emptyList()
+        persist()
+    }
+
+    fun removeCatalogEntries(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        // Invalidate only artwork/history writes for deleted tracks, not other songs.
+        pendingSaves.values.removeAll(ids)
+        val current = last
+        if (current != null && current.catalogKeyId() in ids) hiddenTrack = songCatalogKey(current)
+        songs = excludeCatalogEntries(songs, ids)
         persist()
     }
 
@@ -142,7 +159,7 @@ internal object SongHistory {
 
     private fun persist() {
         val snapshot = songs
-        LibraryIo.worker.execute {
+        historyWorker.execute {
             try { atomicWrite(file, encode(snapshot).toString()) }
             catch (e: Exception) { Log.w("LyricsWidget", "Could not save song history", e) }
         }
@@ -151,7 +168,7 @@ internal object SongHistory {
 
     fun encode(songs: List<PlayedSong>) = JSONArray().apply { songs.forEach { put(it.toJson()) } }
     fun decode(array: JSONArray, checkCover: Boolean = true): List<PlayedSong> {
-        require(array.length() <= 50)
-        return (0 until array.length()).map { songFromJson(array.getJSONObject(it), checkCover) }
+        val validated = AndroidDomain.array("historyRows", "songs" to array, "now" to System.currentTimeMillis())
+        return (0 until validated.length()).map { validatedSongFromJson(validated.getJSONObject(it), checkCover) }
     }
 }

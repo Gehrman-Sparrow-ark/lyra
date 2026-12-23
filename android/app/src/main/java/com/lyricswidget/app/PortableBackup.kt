@@ -43,8 +43,12 @@ internal object PortableBackup {
             "saveHistory" to Prefs.saveHistory, "autoUpdate" to Prefs.autoUpdate, "bgOpacity" to Prefs.bgOpacity,
             "textScale" to Prefs.textScale, "visibleLines" to Prefs.visibleLines, "radius" to Prefs.radius,
             "widthPct" to Prefs.widthPct, "posX" to Prefs.posX, "posY" to Prefs.posY, "historyView" to Prefs.historyView,
-            "whiteLogo" to Prefs.whiteLogo, "appAccent" to Prefs.appAccent, "appMode" to Prefs.appMode, "appBackdrop" to Prefs.appBackdrop,
-            "preferredPlayer" to Prefs.preferredPlayer, "bg" to Prefs.bg, "line" to Prefs.line,
+            "appAppearance" to Prefs.appAppearance, "whiteLogo" to Prefs.whiteLogo, "appAccent" to legacyAccent(Prefs.appAccent),
+            "appThemePreset" to lyraColor(Prefs.appAccent).id, "appMode" to Prefs.appMode, "appBackdrop" to Prefs.appBackdrop,
+            "preferredPlayer" to legacyPlayer(Prefs.preferredPlayers.firstOrNull()),
+            "preferredPlayers" to Prefs.preferredPlayers.joinToString("|"), "lyricsOnly" to Prefs.lyricsOnly,
+            "addedPlayerPackages" to Prefs.addedPlayers.filter(::validAddedPlayer).sorted().joinToString("|"),
+            "bg" to Prefs.bg, "line" to Prefs.line,
             "refreshRateHz" to Prefs.refreshRateHz
         )
         val speeds = JSONObject(LyricsStore.speedSettings().all)
@@ -61,11 +65,9 @@ internal object PortableBackup {
                     require(bytes <= MAX_BACKUP) { "The backup is too large." }
                     lyrics.put(file.name, file.inputStream().use { readBounded(it, MAX_LRC) })
                 }
-                val payload = JSONObject().put("format", BackupSchema.FORMAT).put("version", BackupSchema.VERSION)
-                    .put("settings", JSONObject(settings)).put("speeds", speeds)
-                    .put("songs", SongHistory.encode(songs)).put("lyrics", lyrics)
-                    .toString().toByteArray(Charsets.UTF_8)
-                require(payload.size <= MAX_BACKUP) { "The backup is too large." }
+                val payload = (AndroidDomain.value("backupEncode", "settings" to JSONObject(settings),
+                    "speeds" to speeds, "songs" to SongHistory.encode(songs), "lyrics" to lyrics) as String)
+                    .toByteArray(Charsets.UTF_8)
                 checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(payload) }
                 files.size
             }
@@ -78,8 +80,8 @@ internal object PortableBackup {
         val app = context.applicationContext
         LibraryIo.worker.execute {
             val result = runCatching {
-                val json = JSONObject(checkNotNull(app.contentResolver.openInputStream(uri)).use { readBounded(it, MAX_BACKUP) })
-                val payload = BackupSchema.read(json)
+                val text = checkNotNull(app.contentResolver.openInputStream(uri)).use { readBounded(it, MAX_BACKUP) }
+                val payload = BackupSchema.read(text)
                 val songs = SongHistory.decode(payload.songs)
                 val entries = payload.lyrics
 
@@ -100,7 +102,15 @@ internal object PortableBackup {
             }
             LibraryIo.main.post {
                 done(result.mapCatching {
-                    storePrefs(Prefs.sp, it.settings)
+                    storePrefs(Prefs.sp, it.settings - "addedPlayerPackages")
+                    (it.settings["addedPlayerPackages"] as? String)?.let { packages ->
+                        Prefs.addedPlayers = packages.split('|').filter(::validAddedPlayer).toSet()
+                    }
+                    if ("preferredPlayers" !in it.settings) {
+                        (it.settings["preferredPlayer"] as? String)?.let { key ->
+                            Prefs.preferredPlayers = listOf(key)
+                        }
+                    }
                     storePrefs(LyricsStore.speedSettings(), it.speeds)
                     SongHistory.restore(it.songs)
                     if (LyricsStore.hasPlayer) LyricsStore.reload()

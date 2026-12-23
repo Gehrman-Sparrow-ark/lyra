@@ -103,15 +103,15 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         }
     var onOpenPlayer: (() -> Unit)? = null
     var onReload: (() -> Unit)? = null
-    var onClose: (() -> Unit)? = null
     var onSync: ((Int) -> Unit)? = null
     var onPrev: (() -> Unit)? = null
     var onToggle: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
     var onSeek: ((Float) -> Unit)? = null
     var onDragStart: (() -> Unit)? = null
-    var onDrag: ((Float, Float) -> Unit)? = null
-    var onDragEnd: (() -> Unit)? = null
+    var onDrag: ((Float, Float, Float, Float) -> Unit)? = null
+    var onDragEnd: ((Float, Float) -> Unit)? = null
+    var onDragCancel: (() -> Unit)? = null
 
     private var last: CardState? = null
     private var ink = Color.WHITE
@@ -150,7 +150,12 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
 
     // ---- colours ----
     private fun recolor(colors: WidgetColors) {
-        bgDrawable.setColor(colors.background.withAlpha(Prefs.bgOpacity / 100f))
+        if (appAppearance == LyraAppearance.CLASSIC) {
+            bgDrawable.setColor(colors.background.withAlpha(Prefs.bgOpacity / 100f))
+        } else {
+            bgDrawable = appAppearance.surface(context, colors.background, colors.ink, Prefs.radius, Prefs.bgOpacity / 100f)
+            background = bgDrawable
+        }
         if (ink == colors.ink) return
         ink = colors.ink
         gripDrawable?.setColor(ink.withAlpha(0.3f))
@@ -171,7 +176,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
     // ---- layout ----
     private fun iconButton(res: Int, size: Int, pad: Int, onClick: () -> Unit): ImageView =
         ImageView(context).apply {
-            setImageDrawable(ContextCompat.getDrawable(context, res))
+            setImageDrawable(themedIcon(context, res))
             setColorFilter(ink.withAlpha(0.75f))
             setPadding(pad, pad, pad, pad)
             background = RippleDrawable(ColorStateList.valueOf(ink.withAlpha(0.2f)), null, null)
@@ -181,6 +186,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         }
 
     fun rebuild() {
+        cancelGesture()
         removeAllViews()
         iconButtons.clear()
         freeAreaTap.reset()
@@ -190,31 +196,31 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         val colors = widgetColors(last?.art)
         ink = colors.ink
 
-        bgDrawable = GradientDrawable().apply {
+        bgDrawable = if (appAppearance == LyraAppearance.CLASSIC) GradientDrawable().apply {
             cornerRadius = d(Prefs.radius).toFloat()
             setColor(colors.background.withAlpha(Prefs.bgOpacity / 100f))
-        }
+        } else appAppearance.surface(context, colors.background, colors.ink, Prefs.radius, Prefs.bgOpacity / 100f)
         background = bgDrawable
         clipToOutline = true
         bgArt = last?.art
         artDirty = true
 
-        // Drag zone: grip bar + header. Dragging anywhere here moves the card.
+        // Dragging is handled by the card itself, including presses on lyric rows.
+        // Compact modes therefore need no decorative grip or extra grab space.
+        gripDrawable = null
         val zone = LinearLayout(context).apply { orientation = VERTICAL }
-        val gripWrap = FrameLayout(context)
-        val grip = View(context).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = 100f
-                setColor(ink.withAlpha(0.3f))
-                gripDrawable = this
+        if (!Prefs.lyricsOnly && Prefs.visibleLines != 1) {
+            val gripWrap = FrameLayout(context)
+            val grip = View(context).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = 100f
+                    setColor(ink.withAlpha(0.3f))
+                    gripDrawable = this
+                }
             }
+            gripWrap.addView(grip, FrameLayout.LayoutParams(d(36), d(4), Gravity.CENTER))
+            zone.addView(gripWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d(28)))
         }
-        gripWrap.addView(
-            grip,
-            FrameLayout.LayoutParams(d(36), d(4), Gravity.CENTER).apply {
-            }
-        )
-        zone.addView(gripWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d(28)))
 
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -224,7 +230,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         artView = null
         titleView = null
         artistView = null
-        if (Prefs.showArt) {
+        if (!Prefs.lyricsOnly && Prefs.showArt) {
             val iv = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 outlineProvider = object : ViewOutlineProvider() {
@@ -241,7 +247,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
             artView = iv
         }
         val texts = LinearLayout(context).apply { orientation = VERTICAL }
-        if (Prefs.showTitle) {
+        if (!Prefs.lyricsOnly && Prefs.showTitle) {
             val t = TextView(context).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = Typeface.DEFAULT_BOLD
@@ -261,16 +267,19 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
             artistView = a
         }
         header.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (!lockDisplay) {
+        if (!Prefs.lyricsOnly && !lockDisplay) {
             header.addView(iconButton(R.drawable.ic_list, d(34), d(7)) { onPicker?.invoke() })
             header.addView(iconButton(R.drawable.ic_refresh, d(34), d(7)) { onReload?.invoke() })
         }
-        header.addView(iconButton(R.drawable.ic_close, d(34), d(8)) { onClose?.invoke() })
-        zone.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(zone, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        if (!Prefs.lyricsOnly) {
+            if (artView != null || titleView != null || !lockDisplay)
+                zone.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (zone.childCount > 0)
+                addView(zone, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
 
         lyricsBox = LyricsWaveView(context, ink, scale, Prefs.visibleLines, Prefs.alignLeft) {
-            onSync?.invoke(it)
+            if (!Prefs.lyricsOnly) onSync?.invoke(it)
         }.also {
             addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, it.viewportHeight))
         }
@@ -279,7 +288,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         seek = null
         timeLeft = null
         timeRight = null
-        if (Prefs.showProgress) {
+        if (!Prefs.lyricsOnly && Prefs.showProgress) {
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -308,7 +317,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
 
         // Playback buttons
         playBtn = null
-        if (Prefs.showControls) {
+        if (!Prefs.lyricsOnly && Prefs.showControls) {
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER
@@ -329,10 +338,11 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         last?.let { render(it) }
     }
 
-    // Buttons and the seek slider keep their own gestures; lyric taps still sync.
+    // Buttons and seek keep their own gestures. Album art and lyrics still
+    // handle taps, but the card takes those gestures if the finger drags.
     private fun onControl(v: View, x: Float, y: Float): Boolean {
         if (v.visibility != View.VISIBLE) return false
-        if (v is SeekBarView || (v is ImageView && v.isClickable)) {
+        if (v is SeekBarView || (v is ImageView && v !== artView && v.isClickable)) {
             val xy = IntArray(2)
             v.getLocationOnScreen(xy)
             return x >= xy[0] && x < xy[0] + v.width && y >= xy[1] && y < xy[1] + v.height
@@ -344,47 +354,61 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
     }
 
     private fun startGesture(e: MotionEvent) {
-        movingCard = false
+        if (movingCard) cancelGesture()
         downX = e.rawX
         downY = e.rawY
         dragCandidate = onDrag != null && !Prefs.lockPos && !onControl(this, downX, downY)
     }
 
     private fun moveGesture(e: MotionEvent): Boolean {
-        if (!dragCandidate || e.pointerCount != 1) return movingCard
+        if (!dragCandidate) return false
+        if (e.pointerCount != 1 || Prefs.lockPos) {
+            cancelGesture()
+            return false
+        }
         val dx = e.rawX - downX
         val dy = e.rawY - downY
-        if (!movingCard && dx * dx + dy * dy > touchSlop.toFloat() * touchSlop) {
+        if (!movingCard && crossedOverlaySlop(dx, dy, touchSlop)) {
             movingCard = true
+            tapCandidate = false
+            freeAreaTap.reset()
             onDragStart?.invoke()
         }
-        if (movingCard) onDrag?.invoke(dx, dy)
+        if (movingCard) onDrag?.invoke(dx, dy, e.rawX, e.rawY)
         return movingCard
     }
 
-    private fun endGesture() {
-        if (movingCard) onDragEnd?.invoke()
+    internal fun cancelGesture() {
+        val wasMoving = movingCard
         dragCandidate = false
         movingCard = false
+        tapCandidate = false
+        freeAreaTap.reset()
+        if (wasMoving) onDragCancel?.invoke()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelGesture()
+        super.onDetachedFromWindow()
     }
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> startGesture(e)
             MotionEvent.ACTION_MOVE -> return moveGesture(e)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> endGesture()
+            MotionEvent.ACTION_UP -> if (!movingCard) dragCandidate = false
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancelGesture()
         }
         return false
     }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) ownDown = false
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL || e.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
+            cancelGesture()
         val handled = super.dispatchTouchEvent(e)
         // If a child (cover, action button, seek bar or lyric) owned this press, don't count it.
-        if ((e.actionMasked == MotionEvent.ACTION_DOWN && !ownDown) ||
-            e.actionMasked == MotionEvent.ACTION_CANCEL || e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
-            freeAreaTap.reset()
-        }
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && !ownDown) freeAreaTap.reset()
         return handled
     }
 
@@ -399,30 +423,29 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
                 return dragCandidate || tapCandidate
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = e.rawX - downX
-                val dy = e.rawY - downY
-                if (dx * dx + dy * dy > touchSlop.toFloat() * touchSlop || e.pointerCount != 1) {
+                if (crossedOverlaySlop(e.rawX - downX, e.rawY - downY, touchSlop) || e.pointerCount != 1) {
                     tapCandidate = false
                     freeAreaTap.reset()
                 }
                 moveGesture(e)
             }
             MotionEvent.ACTION_UP -> {
-                val dx = e.rawX - downX
-                val dy = e.rawY - downY
-                val shortMovement = dx * dx + dy * dy <= touchSlop.toFloat() * touchSlop
-                val isTap = tapCandidate && !movingCard && shortMovement
+                val wasMoving = movingCard
+                if (wasMoving && (Prefs.lockPos || e.pointerCount != 1)) {
+                    cancelGesture()
+                    return true
+                }
+                val isTap = tapCandidate && !wasMoving && !crossedOverlaySlop(e.rawX - downX, e.rawY - downY, touchSlop)
                 val open = isTap && freeAreaTap.onTap(e.downTime, e.eventTime, downX, downY)
                 if (!isTap) freeAreaTap.reset()
+                if (wasMoving) onDrag?.invoke(e.rawX - downX, e.rawY - downY, e.rawX, e.rawY)
                 tapCandidate = false
-                endGesture()
+                dragCandidate = false
+                movingCard = false
+                if (wasMoving) onDragEnd?.invoke(e.rawX, e.rawY)
                 if (open) onOpenApp?.invoke()
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                tapCandidate = false
-                freeAreaTap.reset()
-                endGesture()
-            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancelGesture()
         }
         return true
     }
@@ -457,12 +480,12 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
                 iv.setImageBitmap(s.art)
             } else {
                 iv.setPadding(d(10), d(10), d(10), d(10))
-                iv.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.ic_note))
+                iv.setImageDrawable(themedIcon(context, R.drawable.ic_note))
                 iv.setColorFilter(ink.withAlpha(0.6f))
             }
         }
 
-        lyricsBox?.render(s.lines, s.idx, s.status)
+        lyricsBox?.render(s.lines, s.idx, if (Prefs.lyricsOnly) "" else s.status)
 
         val sb = seek
         if (sb != null) {
@@ -476,7 +499,7 @@ class LyricsCard(ctx: Context, private val lockDisplay: Boolean = false) : Linea
         if (lastPlaying != s.playing) {
             lastPlaying = s.playing
             playBtn?.setImageDrawable(
-                ContextCompat.getDrawable(context, if (s.playing) R.drawable.ic_pause else R.drawable.ic_play)
+                themedIcon(context, if (s.playing) R.drawable.ic_pause else R.drawable.ic_play)
             )
         }
     }

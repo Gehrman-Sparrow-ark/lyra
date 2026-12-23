@@ -12,11 +12,11 @@ class App : Application() {
         LyricsStore.init(this)
         SongHistory.init(this)
         applyAppMode()
-        LauncherIcon.apply(this, Prefs.whiteLogo)
+        LauncherIcon.apply(this)
         DynamicColors.applyToActivitiesIfAvailable(
             this,
             DynamicColorsOptions.Builder()
-                .setPrecondition { activity, _ -> activity is MainActivity && Prefs.appAccent == "wallpaper" }
+                .setPrecondition { activity, _ -> (activity is MainActivity || activity is PickerActivity) && Prefs.appAccent == "wallpaper" }
                 .build()
         )
     }

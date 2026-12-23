@@ -31,5 +31,12 @@ fun main() {
     val songwriterA = song("A-One", "ABC", sp, "a", 6)
     val songwriterB = song("A One", "ÀBC", ym, "b", 6)
     check(songCatalog(listOf(songwriterA, songwriterB)).size == 2)
+    check(artworkLookupTitle("Example Song.MP3") == "Example Song")
+    check(artworkLookupTitle("Example Song (Live).flac ") == "Example Song (Live)")
+    check(artworkLookupTitle("Song.with.punctuation") == "Song.with.punctuation")
+    val raw = listOf(a, b, only, topic, angela, angelaUpload, other, live, unknown1, unknown2)
+    check(excludeCatalogEntries(raw, setOf(grouped.display.catalogId)) == raw - setOf(a, b))
+    check(excludeCatalogEntries(raw, setOf(unknown1.catalogKeyId())) == raw - unknown1)
+    check(excludeCatalogEntries(raw, catalog.map { it.display.catalogId }.toSet()).isEmpty())
     println("Passed catalog deduplication, metadata preservation, version separation and search checks.")
 }

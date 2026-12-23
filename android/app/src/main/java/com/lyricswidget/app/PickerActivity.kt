@@ -44,7 +44,7 @@ class PickerActivity : AppCompatActivity() {
     private var ink = Color.WHITE
     private var primary = Color.WHITE
     private var lastArt: Bitmap? = null
-    private data class PanelStyle(val background: String, val line: String, val radius: Int, val cover: Boolean)
+    private data class PanelStyle(val background: String, val line: String, val radius: Int, val cover: Boolean, val appearance: LyraAppearance)
     private var lastStyle: PanelStyle? = null
     private val listener: () -> Unit = { refresh() }
 
@@ -143,7 +143,7 @@ class PickerActivity : AppCompatActivity() {
     }
 
     private fun shape(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
-        cornerRadius = dp(radius).toFloat()
+        cornerRadius = dp(appAppearance.radius(radius)).toFloat()
         setColor(color)
         stroke?.let { setStroke(dp(1), it) }
     }
@@ -171,9 +171,11 @@ class PickerActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Prefs.init(this)
+        val palette = lyraColor(Prefs.appAccent).style
+        if (palette != 0) theme.applyStyle(palette, true)
         super.onCreate(savedInstanceState)
         DisplayRefreshRate.apply(this)
-        Prefs.init(this)
         LyricsStore.init(this)
 
         panel = LinearLayout(this).apply {
@@ -197,6 +199,10 @@ class PickerActivity : AppCompatActivity() {
         closeBtn = button("✕") { finish() }.apply { contentDescription = "Close lyric search" }
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         panel.addView(header)
+        panel.addView(View(this).apply {
+            background = lyraAccentRule(this@PickerActivity, Prefs.appAccent, dp(2).toFloat())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-1, dp(2)).apply { bottomMargin = dp(8) })
 
         val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -274,23 +280,37 @@ class PickerActivity : AppCompatActivity() {
     }
 
     private fun updatePalette(): Boolean {
+        val gradient = Prefs.appAccent !in legacyAccentIds
         val art = LyricsStore.art
-        val style = PanelStyle(Prefs.bg, Prefs.line, Prefs.radius, Prefs.coverColors)
+        val style = PanelStyle(Prefs.bg, Prefs.line, Prefs.radius, Prefs.coverColors, appAppearance)
         if (art === lastArt && style == lastStyle) return false
         lastArt = art
         lastStyle = style
-        val colors = widgetColors(art)
+        val colors = if (gradient && (!Prefs.coverColors || art == null)) WidgetColors(
+            com.google.android.material.color.MaterialColors.getColor(panel, com.google.android.material.R.attr.colorSurfaceContainer),
+            com.google.android.material.color.MaterialColors.getColor(panel, com.google.android.material.R.attr.colorOnSurface)
+        ) else widgetColors(art)
         val base = colors.background.withAlpha(1f)
         val preferredText = colors.ink.withAlpha(1f)
         val safeText = textOn(preferredText, base)
-        val themeAccent = 0xFFE9D5BF.toInt()
+        val themeAccent = if (gradient)
+            com.google.android.material.color.MaterialColors.getColor(panel, androidx.appcompat.R.attr.colorPrimary)
+        else 0xFFE9D5BF.toInt()
         val nextPrimary = preferredText.takeIf { Prefs.line.isNotEmpty() && ColorUtils.calculateContrast(it, base) >= 4.5 }
             ?: themeAccent.takeIf { ColorUtils.calculateContrast(it, base) >= 4.5 }
             ?: safeText
         panelColor = base
         ink = safeText
         primary = nextPrimary
-        panel.background = shape(panelColor, Prefs.radius.coerceIn(12, 32))
+        val panelRadius = Prefs.radius.coerceIn(12, 32)
+        panel.background = if (appAppearance == LyraAppearance.CLASSIC) shape(panelColor, panelRadius)
+            else appAppearance.surface(this, panelColor, primary, panelRadius)
+        heading.typeface = appAppearance.heading()
+        closeBtn.text = when (appAppearance) {
+            LyraAppearance.GLASS -> "×"
+            LyraAppearance.FUTURE -> "⊗"
+            else -> "✕"
+        }
         heading.setTextColor(ink)
         track.setTextColor(tint(ink, 0.76f))
         info.setTextColor(tint(ink, 0.8f))

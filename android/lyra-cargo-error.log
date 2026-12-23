@@ -1,0 +1,100 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.6.0/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+
+> Task :app:buildLyraRust FAILED
+errorlocation: C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\cargo-ndk-4.1.2\src\cli\mod.rs:523:40
+: cargo-ndk panicked! Generating report...
+message: unknown package: 26
+error: end of panic report. Please report the above to: <https://github.com/bbqsrc/cargo-ndk/issues>
+args: ["C:\\Users\\User\\.cargo\\bin\\cargo-ndk.exe", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64", "-t", "x86", "-p", "26", "-o", "C:\\Users\\User\\Downloads\\Lyra-Rust-QA-20261223-122020\\android\\app\\build\\generated\\rustJniLibs", "build", "--release", "--locked", "--lib"]
+pwd: C:\Users\User\Downloads\Lyra-Rust-QA-20261223-122020\lyrics-core
+env:
+  =::="::\\"
+  =C:="C:\\Users\\User\\Downloads\\Lyra-Rust-QA-20261223-122020\\android"
+  ALLUSERSPROFILE="C:\\ProgramData"
+  ANDROID_NDK_HOME="C:\\Users\\User\\AppData\\Local\\Android\\Sdk\\ndk\\27.2.12479018"
+  APPDATA="C:\\Users\\User\\AppData\\Roaming"
+  CARGO="C:\\Users\\User\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin\\cargo.exe"
+  CARGO_HOME="C:\\Users\\User\\.cargo"
+  CommonProgramFiles="C:\\Program Files\\Common Files"
+  CommonProgramFiles(x86)="C:\\Program Files (x86)\\Common Files"
+  CommonProgramW6432="C:\\Program Files\\Common Files"
+  COMPUTERNAME="DESKTOP-PFPNBI8"
+  ComSpec="C:\\WINDOWS\\system32\\cmd.exe"
+  DriverData="C:\\Windows\\System32\\Drivers\\DriverData"
+  EFC_9548_1262719628="1"
+  EFC_9548_1592913036="1"
+  EFC_9548_2283032206="1"
+  EFC_9548_2397410445="1"
+  EFC_9548_2775293581="1"
+  EFC_9548_2946480783="1"
+  EFC_9548_3789132940="1"
+  EFC_9548_4126798990="1"
+  FIG_TERM="1"
+  FPS_BROWSER_APP_PROFILE_STRING="Internet Explorer"
+  FPS_BROWSER_USER_PROFILE_STRING="Default"
+  HOMEDRIVE="C:"
+  HOMEPATH="\\Users\\User"
+  INTELLIJ_TERMINAL_COMMAND_BLOCKS_REWORKED="1"
+  JAVA_HOME="C:\\Users\\User\\.jdks\\temurin-17.0.21.1"
+  LD_LIBRARY_PATH="C:\\Users\\User\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\lib"
+  LOCALAPPDATA="C:\\Users\\User\\AppData\\Local"
+  LOGONSERVER="\\\\DESKTOP-PFPNBI8"
+  NUMBER_OF_PROCESSORS="12"
+  OneDrive="C:\\Users\\User\\OneDrive"
+  OS="Windows_NT"
+  Path="C:\\Users\\User\\.cargo\\bin;C:\\Users\\User\\.jdks\\temurin-17.0.21.1\\bin;C:\\Program Files (x86)\\Common Files\\Oracle\\Java\\java8path;C:\\Program Files (x86)\\Common Files\\Oracle\\Java\\javapath;C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\;C:\\WINDOWS\\System32\\OpenSSH\\;C:\\Program Files (x86)\\Windows Kits\\10\\Windows Performance Toolkit\\;C:\\Program Files\\dotnet\\;C:\\Program Files\\Git\\cmd;C:\\Program Files\\GitHub CLI\\;C:\\msys64\\ucrt64\\bin;C:\\Users\\User\\AppData\\Local\\Programs\\Python\\Python312\\;C:\\Users\\User\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Users\\User\\AppData\\Local\\Programs\\Microsoft VS Code\\bin;C:\\msys64\\ucrt64\\bin;C:\\Users\\User\\AppData\\Local\\Programs\\Microsoft VS Code\\bin\\copilot-shim;;C:\\Users\\User\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin"
+  PATHEXT=".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL"
+  PROCESSOR_ARCHITECTURE="AMD64"
+  PROCESSOR_IDENTIFIER="Intel64 Family 6 Model 158 Stepping 10, GenuineIntel"
+  PROCESSOR_LEVEL="6"
+  PROCESSOR_REVISION="9e0a"
+  PROCESS_LAUNCHED_BY_CW="1"
+  PROCESS_LAUNCHED_BY_Q="1"
+  ProgramData="C:\\ProgramData"
+  ProgramFiles="C:\\Program Files"
+  ProgramFiles(x86)="C:\\Program Files (x86)"
+  ProgramW6432="C:\\Program Files"
+  PROMPT="$P$G"
+  PSExecutionPolicyPreference="Bypass"
+  PSModulePath="C:\\Users\\User\\Documents\\WindowsPowerShell\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules"
+  PUBLIC="C:\\Users\\Public"
+  RUSTUP_HOME="C:\\Users\\User\\.rustup"
+  RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-msvc"
+  RUSTUP_TOOLCHAIN_SOURCE="default"
+  RUST_RECURSION_COUNT="1"
+  SESSIONNAME="Console"
+  SystemDrive="C:"
+  SystemRoot="C:\\WINDOWS"
+  TEMP="C:\\Users\\User\\AppData\\Local\\Temp"
+  TERMINAL_EMULATOR="JetBrains-JediTerm"
+  TMP="C:\\Users\\User\\AppData\\Local\\Temp"
+  USERDOMAIN="DESKTOP-PFPNBI8"
+  USERDOMAIN_ROAMINGPROFILE="DESKTOP-PFPNBI8"
+  USERNAME="User"
+  USERPROFILE="C:\\Users\\User"
+  windir="C:\\WINDOWS"
+  ZES_ENABLE_SYSMAN="1"
+
+[Incubating] Problems report is available at: file:///C:/Users/User/Downloads/Lyra-Rust-QA-20261223-122020/android/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:buildLyraRust' (registered in build file 'app\build.gradle.kts').
+> Process 'command 'cargo'' finished with non-zero exit value 101
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.6.0/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 13s
+1 actionable task: 1 executed

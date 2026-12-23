@@ -1,5 +1,7 @@
 package com.lyricswidget.app
 
+import android.app.Notification
+import android.service.notification.StatusBarNotification
 import android.content.ComponentName
 import android.content.Context
 import android.content.BroadcastReceiver
@@ -23,6 +25,20 @@ class LyricsService : NotificationListenerService() {
     private var overlay: OverlayController? = null
     private val main = Handler(Looper.getMainLooper())
     private var screenRegistered = false
+    private var mediaRefreshQueued = false
+    private val mediaRefresh = Runnable {
+        mediaRefreshQueued = false
+        tracker?.refresh()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (tracker == null || sbn == null || sbn.packageName == packageName || mediaRefreshQueued) return
+        // React to media-session notifications only, without reading message or notification text.
+        if (sbn.notification.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true) {
+            mediaRefreshQueued = true
+            main.postDelayed(mediaRefresh, 50L)
+        }
+    }
     private val showLock = Runnable {
         if (Prefs.lockScreenWidget && Prefs.enabled && !LyricsStore.dismissed &&
             LyricsStore.hasPlayer && LyricsStore.playbackActive && Settings.canDrawOverlays(this) &&
@@ -89,6 +105,11 @@ class LyricsService : NotificationListenerService() {
         overlay?.evaluate()
     }
 
+    internal fun localPlayback(controller: android.media.session.MediaController?) {
+        tracker?.localPlayback(controller)
+        overlay?.evaluate()
+    }
+
     fun showWidgetNow(): Boolean {
         val controller = overlay ?: return false
         Prefs.enabled = true
@@ -110,6 +131,8 @@ class LyricsService : NotificationListenerService() {
 
     private fun stopAll() {
         main.removeCallbacks(showLock)
+        main.removeCallbacks(mediaRefresh)
+        mediaRefreshQueued = false
         if (screenRegistered) {
             unregisterReceiver(screen)
             screenRegistered = false

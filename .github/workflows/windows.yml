@@ -1,0 +1,40 @@
+name: Windows Rust QA
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', 'lyrics-core/**', 'tests/windows*', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test and build the native backend
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path lyrics-core/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --manifest-path lyrics-core/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item lyrics-core/target/release/lyra_core.dll windows/lyra_core.dll
+      - name: Verify real Rust to Qt bridge
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r windows/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          python tests/windows_rust_bridge_smoke.py
+      - name: Package Windows QA
+        shell: pwsh
+        run: |
+          New-Item -Path windows/Rust-QA.marker -ItemType File
+          Compress-Archive -Path windows/* -DestinationPath Lyra-Windows-Rust-QA.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lyra-Windows-Rust-QA
+          path: Lyra-Windows-Rust-QA.zip

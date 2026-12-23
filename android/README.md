@@ -20,9 +20,9 @@ The new signed app installs alongside the old test app and doesn’t transfer se
 ## Four pages (1.1.0)
 
 - **Songs:** A new library shows “No music played.” The toolbar’s search, view and overflow icons reveal controls when needed. The most recent 50 tracks played while notification access is enabled are kept on your device, with title, artist, album, originating player and a thumbnail when the player shares usable artwork. The same song is shown once when its title and artist match after common upload labels are removed. Its original player entries are kept for replay. Search by title, artist or album and switch between List, Grid and Swipe. Swipe left or right across the unstretched cover to request playback of the revealed track. Tapping a track also requests playback. Choose the Original player, Spotify, YouTube Music or YMusic. Swipes stay in Lyrics Widget and use an active player’s media session. With no active session for the chosen player, tap a song to open that player and request playback by title and artist. If the player doesn’t support search-and-play, the app tries an exact track link, search results, or opens the player for manual search. Turn off history recording or clear it at any time.
-- **Style:** Preview the floating card and adjust colors, size, cover colors, presets and controls. The app accent is separate from the card.
+- **Style:** Preview the floating card and adjust colors, size, cover colors, presets and controls. The app accent is separate from the card. **Themes** changes the in-app layout, surfaces and icons without changing **Colors** or the launcher icon. Workflows uses a side rail, Liquid Glass uses a floating dock, and Ink uses compact numbered rows.
 - **Lyrics:** Play the track first. Use **Choose lyrics** to find a match, then open **Edit lines & timestamps**. On the separate Timestamps page, type or edit timed lines such as `[00:12.500] First line`. Tap **Stamp current time** to insert or replace the selected line’s timestamp, or nudge it by 0.10 s. Save to keep the edit for this song. Lyric speed and whole-song offset are separate controls.
-- **System:** See the version, set the app’s White/Dark/System mode, or show the actual phone wallpaper behind the app using **Transparent** or **Blurred**. Blurred mode uses Android system blur when available. If the phone does not support it, choose the original wallpaper image under **System → Phone wallpaper → Blurred → Choose wallpaper photo**. The app keeps only a small, blurred copy on the device; it is not part of the backup. Without a chosen photo, unavailable system blur falls back to transparent wallpaper. Select **Custom photo** for an unblurred, app-only wallpaper. Double-tap the **Lyra** logo at the top of System to switch between the black logo with Dark theme and the white logo with White theme. Your launcher may take a moment to refresh the icon. Optional automatic update checks run on app open, at most once a day per installation; Android does not install updates silently. The check uses GitHub's API or release feed and opens the official GitHub release if you accept. If the phone cannot reach either check, you can open Releases in your browser.
+- **System:** See the version, set the app’s White/Dark/System mode, or show the actual phone wallpaper behind the app using **Transparent** or **Blurred**. Blurred mode uses Android system blur when available. If the phone does not support it, choose the original wallpaper image under **System → Phone wallpaper → Blurred → Choose wallpaper photo**. The app keeps only a small, blurred copy on the device; it is not part of the backup. Without a chosen photo, unavailable system blur falls back to transparent wallpaper. Select **Custom photo** for an unblurred, app-only wallpaper. The launcher logo is independent of Themes. If you want to switch the black or white logo explicitly, double-tap the **Lyra** logo at the top of System. Your launcher may take a moment to refresh. Optional automatic update checks run on app open, at most once a day per installation; Android does not install updates silently. The check uses GitHub's API or release feed and opens the official GitHub release if you accept. If the phone cannot reach either check, you can open Releases in your browser.
 
 ### Display refresh rate
 
@@ -63,3 +63,22 @@ In another copy of Lyra (Lyrics Widget 1.1.0) or newer, tap **Import backup**, p
 - Song titles and artists are sent to LRCLIB, Kugou and NetEase to find lyrics. Lyrics you pick are saved on the phone only.
 - The widget uses the player’s Android media session for timing. YMusic compatibility cannot correct a different version of the lyrics, or a skipped section missing from the audio; try a different match or adjust lyric speed if the recording itself differs.
 - Build it yourself: `cd android && gradle assembleDebug` (needs the Android SDK and JDK 17). The debug app installs separately from the signed public release and does not share its settings or permissions.
+
+### Build the Rust-backed Android app
+
+Use Gradle 8.7, JDK 17, Android SDK 34 and Android NDK 27.2.12479018. Install the
+four Android Rust targets and the pinned `cargo-ndk` plugin before building:
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+cd android
+gradle assembleDebug
+```
+
+The Gradle build packages `liblyra_core.so` for all four Android ABIs. Kotlin
+continues to own Android UI, MediaSession, framework callbacks and OS permissions;
+the lyric lookup state machine, synchronization and LRC handling run in Rust.
+```sh
+unzip -l app/build/outputs/apk/debug/app-debug.apk | grep liblyra_core
+```

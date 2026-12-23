@@ -43,7 +43,18 @@ object Prefs {
 
     var saveHistory by BoolP("saveHistory", true)
     var historyView by IntP("historyView", 0)
-    var preferredPlayer by StrP("preferredPlayer", "original")
+    private var legacyPreferredPlayer by StrP("preferredPlayer", "original")
+    var preferredPlayers: List<String>
+        get() = parsePlayerChoices(sp.getString("preferredPlayers", null) ?: legacyPreferredPlayer)
+        set(value) {
+            val clean = parsePlayerChoices(value.joinToString("|"))
+            sp.edit().putString("preferredPlayers", clean.joinToString("|"))
+                .putString("preferredPlayer", clean.firstOrNull().orEmpty().ifEmpty { "original" }).apply()
+        }
+    var lyricsOnly by BoolP("lyricsOnly", false)
+    var addedPlayers: Set<String>
+        get() = sp.getStringSet("addedPlayers", emptySet()).orEmpty().filter(::musicPackageName).toSet()
+        set(value) { sp.edit().putStringSet("addedPlayers", value.filter(::musicPackageName).take(30).toSet()).apply() }
     var appBackdrop by StrP("appBackdrop", "solid")
     var refreshRateHz by IntP("refreshRateHz", 0)
     var autoUpdate by BoolP("autoUpdate", false)
@@ -58,8 +69,9 @@ object Prefs {
     var line by StrP("line", "")
     var coverColors by BoolP("coverColors", false)
 
-    // Settings app only. The floating card and picker keep their own colours.
-    var appAccent by StrP("appAccent", "wallpaper")
+    // Colors and Themes are independent, and the floating card keeps its own colours.
+    var appAppearance by StrP("appAppearance", "classic")
+    var appAccent by StrP("appAccent", "gradient")
     var whiteLogo by BoolP("whiteLogo", false)
     var appMode by StrP("appMode", "system")
 
@@ -84,9 +96,9 @@ object Prefs {
 
     fun applyPreset(name: String) {
         when (name) {
-            "lyrics" -> { showArt = false; showTitle = false; showProgress = false; showControls = false; visibleLines = 3 }
-            "player" -> { showArt = true; showTitle = true; showProgress = true; showControls = true; visibleLines = 1 }
-            else -> { showArt = true; showTitle = true; showProgress = false; showControls = false; visibleLines = 3 }
+            "lyrics" -> lyricsOnly = true
+            "player" -> { lyricsOnly = false; showArt = true; showTitle = true; showProgress = true; showControls = true; visibleLines = 1 }
+            else -> { lyricsOnly = false; showArt = true; showTitle = true; showProgress = false; showControls = false; visibleLines = 3 }
         }
     }
 }

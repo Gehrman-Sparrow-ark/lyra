@@ -14,6 +14,7 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.view.ViewCompat
 import kotlin.math.roundToInt
 
 /** Shows the lyrics card as a floating window pinned near the top of the screen. */
@@ -29,13 +30,28 @@ class OverlayController(private val ctx: Context) {
 
     private var dragOx = 0
     private var dragOy = 0
+    private var dragWindowTopOffset = 0
+    private val drag = OverlayDropSession()
+    private val dropWindow = OverlayDropWindow(themed, wm)
+    private var dragArea: OverlayDropWindow.DisplayArea? = null
+    private var dragFingerX = Float.NaN
+    private var dragFingerY = Float.NaN
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
             val nextLine = LyricsStore.tick()
-            evaluate(nextLine || Prefs.showProgress)
+            evaluate(nextLine || (!Prefs.lyricsOnly && Prefs.showProgress))
             main.postDelayed(this, if ((card != null || LockLyricsActivity.visible != null) && LyricsStore.playing) 50 else 200)
+        }
+    }
+    private var styleQueued = false
+    private val applyStyle = Runnable {
+        styleQueued = false
+        if (running) {
+            card?.rebuild()
+            relayout()
+            evaluate()
         }
     }
     private val storeListener: () -> Unit = { evaluate() }
@@ -56,6 +72,7 @@ class OverlayController(private val ctx: Context) {
         visibility.reset()
         LockLyricsActivity.visible?.finish()
         main.removeCallbacksAndMessages(null)
+        styleQueued = false
         Prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
         LyricsStore.removeListener(storeListener)
         detach()
@@ -113,7 +130,6 @@ class OverlayController(private val ctx: Context) {
     }
 
     private fun screenW(): Int = ctx.resources.displayMetrics.widthPixels
-    private fun screenH(): Int = ctx.resources.displayMetrics.heightPixels
 
     private fun maxX(width: Int): Int = ((screenW() - width) / 2).coerceAtLeast(0)
 
@@ -134,38 +150,19 @@ class OverlayController(private val ctx: Context) {
         }
         c.onOpenPlayer = { openPlayer() }
         c.onReload = { LyricsStore.reload() }
-        c.onClose = {
-            visibility.reset()
-            LyricsStore.dismiss()
+        ViewCompat.addAccessibilityAction(c, ctx.getString(R.string.hide_floating_lyrics)) { _, _ ->
+            dismissWidget()
+            true
         }
         c.onSync = { i -> LyricsStore.syncTo(i) }
         c.onPrev = { LyricsStore.prev() }
         c.onNext = { LyricsStore.next() }
         c.onToggle = { LyricsStore.toggle() }
         c.onSeek = { f -> if (LyricsStore.length > 0) LyricsStore.seekTo(LyricsStore.length * f) }
-        c.onDragStart = {
-            dragOx = lp?.x ?: 0
-            dragOy = lp?.y ?: 0
-        }
-        c.onDrag = { dx, dy ->
-            val p = lp
-            val view = card
-            if (p != null && view != null) {
-                p.x = (dragOx + dx).roundToInt().coerceIn(-maxX(p.width), maxX(p.width))
-                p.y = (dragOy + dy).roundToInt().coerceIn(0, (screenH() - view.height).coerceAtLeast(0))
-                try { wm.updateViewLayout(view, p) } catch (e: Exception) { }
-            }
-        }
-        c.onDragEnd = {
-            val p = lp
-            if (p != null) {
-                val density = ctx.resources.displayMetrics.density
-                Prefs.sp.edit()
-                    .putInt("posX", (p.x / density).roundToInt())
-                    .putInt("posY", (p.y / density).roundToInt())
-                    .apply()
-            }
-        }
+        c.onDragStart = { beginDrag(c) }
+        c.onDrag = { dx, dy, x, y -> moveDrag(c, dx, dy, x, y) }
+        c.onDragEnd = { x, y -> finishDrag(x, y) }
+        c.onDragCancel = { cancelDrag(restore = true) }
 
         val p = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -222,29 +219,138 @@ class OverlayController(private val ctx: Context) {
         Toast.makeText(ctx, "Couldn't open this music player", Toast.LENGTH_SHORT).show()
     }
 
+    private fun beginDrag(c: LyricsCard) {
+        val p = lp ?: return
+        if (Prefs.lockPos || card !== c) return
+        val area = runCatching { dropWindow.displayArea(c) }.getOrElse {
+            c.cancelGesture()
+            return
+        }
+        val where = IntArray(2)
+        c.getLocationOnScreen(where)
+        dragOx = p.x
+        dragOy = p.y
+        dragWindowTopOffset = where[1] - p.y
+        dragArea = area
+        drag.start()
+        // Show the independent bottom window as soon as the gesture crosses
+        // the drag threshold; we don't have to wait for a second MOVE event.
+        dropWindow.show(area) { updateDropHighlight() }
+    }
+
+    private fun moveDrag(c: LyricsCard, dx: Float, dy: Float, x: Float, y: Float) {
+        val p = lp ?: return
+        if (!drag.active || card !== c) return
+        val area = dragArea ?: return
+        if (Prefs.lockPos || !dx.isFinite() || !dy.isFinite() || !x.isFinite() || !y.isFinite()) {
+            c.cancelGesture()
+            return
+        }
+        val minY = (area.safe.top - dragWindowTopOffset).coerceAtLeast(0)
+        val maxY = (area.safe.bottom - c.height - dragWindowTopOffset).coerceAtLeast(minY)
+        val px = (dragOx + dx).roundToInt().coerceIn(-maxX(p.width), maxX(p.width))
+        val py = (dragOy + dy).roundToInt().coerceIn(minY, maxY)
+        if (p.x != px || p.y != py) {
+            p.x = px
+            p.y = py
+            if (runCatching { wm.updateViewLayout(c, p) }.isFailure) {
+                c.cancelGesture()
+                return
+            }
+        }
+        dragFingerX = x
+        dragFingerY = y
+        updateDropHighlight()
+    }
+
+    private fun updateDropHighlight() {
+        val area = dragArea ?: return
+        drag.update(dragFingerX, dragFingerY, dropWindow.hitBounds(area.safe))
+        dropWindow.highlight(drag.hovered)
+    }
+
+    private fun finishDrag(x: Float, y: Float) {
+        if (!drag.active) return
+        val c = card
+        val area = dragArea
+        // Rotate, change display, or bring up a keyboard mid-gesture: don't
+        // accept a hit on a marker drawn using the previous window geometry.
+        val current = c?.let { runCatching { dropWindow.displayArea(it) }.getOrNull() }
+        if (Prefs.lockPos || current == null || current != area || !x.isFinite() || !y.isFinite()) {
+            cancelDrag(restore = true)
+            return
+        }
+        val target = dropWindow.hitBounds(current.safe)
+        val outcome = drag.release(x, y, target)
+        dropWindow.hide()
+        dragArea = null
+        dragFingerX = Float.NaN
+        dragFingerY = Float.NaN
+        when (outcome) {
+            OverlayDropResult.IGNORE -> Unit
+            OverlayDropResult.DISMISS -> dismissWidget()
+            OverlayDropResult.MOVE -> lp?.let { p ->
+                val density = ctx.resources.displayMetrics.density
+                Prefs.sp.edit().putInt("posX", (p.x / density).roundToInt())
+                    .putInt("posY", (p.y / density).roundToInt()).apply()
+            }
+        }
+    }
+
+    private fun dismissWidget() {
+        cancelDrag(restore = false)
+        visibility.reset()
+        LyricsStore.dismiss()
+    }
+
+    private fun cancelDrag(restore: Boolean) {
+        val wasDragging = drag.cancel()
+        dropWindow.hide()
+        dragArea = null
+        dragFingerX = Float.NaN
+        dragFingerY = Float.NaN
+        val c = card
+        val p = lp
+        if (restore && wasDragging && c != null && p != null) {
+            p.x = dragOx
+            p.y = dragOy
+            runCatching { wm.updateViewLayout(c, p) }
+        }
+    }
+
     private fun detach() {
+        cancelDrag(restore = false)
         val c = card ?: return
-        try { wm.removeView(c) } catch (e: Exception) { }
         card = null
         lp = null
+        c.cancelGesture()
+        runCatching { wm.removeView(c) }
     }
 
     /** Re-applies width and position (after rotation or a settings change). */
     fun relayout() {
         val c = card ?: return
         val p = lp ?: return
+        c.cancelGesture()
         place(p)
-        try { wm.updateViewLayout(c, p) } catch (e: Exception) { }
+        runCatching { wm.updateViewLayout(c, p) }
     }
 
     private fun onPref(key: String?) {
         if (!running) return
         when (key) {
             "posX", "posY", "widthPct", "refreshRateHz" -> relayout()
+            "lockPos" -> {
+                card?.cancelGesture()
+                if (Prefs.lyricsOnly) card?.rebuild()
+            }
+            "preferredPlayers", "preferredPlayer", "addedPlayers", "historyView", "saveHistory",
+            "autoUpdate", "appMode", "appAccent", "appBackdrop", "whiteLogo" -> Unit
             else -> {
-                card?.rebuild()
-                relayout()
-                evaluate()
+                if (!styleQueued) {
+                    styleQueued = true
+                    main.postDelayed(applyStyle, 16L)
+                }
             }
         }
     }
