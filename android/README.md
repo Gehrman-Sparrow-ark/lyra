@@ -6,7 +6,7 @@ A floating synced-lyrics card pinned at the top of the screen, like a music play
 
 ## Download
 
-[Download Lyra for Android 1.1.0](https://github.com/Gehrman-Sparrow-ark/lyra/releases/tag/android-v1.1.0)
+[Download Lyra for Android 2.0.0](https://github.com/Gehrman-Sparrow-ark/lyra/releases/tag/android-v2.0.0)
 
 The new signed app installs alongside the old test app and doesn’t transfer settings or saved timing automatically.
 
