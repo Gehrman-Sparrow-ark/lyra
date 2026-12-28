@@ -27,6 +27,17 @@ class MediaTracker(ctx: Context) {
     private val transition = TrackTransition()
     private val settlePosition = Runnable { if (!refreshPending) publish() }
     private var yMusicTrack: Triple<String?, String, String>? = null
+    // Some players briefly clear metadata between callbacks. Don't cancel a
+    // usable session (or its pending lookup) until the gap has settled.
+    private var hadTitle = false
+    private var waitingForTitle = false
+    private val missingTitle = Runnable {
+        waitingForTitle = false
+        val controller = attached ?: return@Runnable
+        meta = controller.metadata
+        state = controller.playbackState
+        publish(allowTitleGrace = false)
+    }
     private var refreshPending = false
     private var artworkChanged = false
     private val refreshSnapshot = Runnable {
@@ -116,6 +127,10 @@ class MediaTracker(ctx: Context) {
     private fun isStarting(state: Int?): Boolean =
         state == PlaybackState.STATE_BUFFERING || state == PlaybackState.STATE_CONNECTING
 
+    private fun MediaMetadata?.usableTitle(): String =
+        this?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: this?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }.orEmpty()
+
     private fun repick(list: List<MediaController>?) {
         if (!running) return
         val choices = listOfNotNull(localAudio) + list.orEmpty().filterNot { it.packageName == ownPackage }
@@ -124,6 +139,7 @@ class MediaTracker(ctx: Context) {
             val status = c.playbackState?.state
             candidates.put(JSONObject().put("local", c === localAudio)
                 .put("playing", status == PlaybackState.STATE_PLAYING).put("starting", isStarting(status))
+                .put("titled", c.metadata.usableTitle().isNotEmpty())
                 .put("attached", c.sessionToken == attached?.sessionToken))
         }
         val best = (NativeLyrics.call("pickSession", "choices" to candidates) as? Number)?.toInt()
@@ -166,6 +182,9 @@ class MediaTracker(ctx: Context) {
     }
 
     private fun detach() {
+        handler.removeCallbacks(missingTitle)
+        waitingForTitle = false
+        hadTitle = false
         handler.removeCallbacks(refreshSnapshot)
         handler.removeCallbacks(settlePosition)
         transition.reset()
@@ -185,14 +204,24 @@ class MediaTracker(ctx: Context) {
         LyricsStore.mediaController = null
     }
 
-    private fun publish() {
+    private fun publish(allowTitleGrace: Boolean = true) {
         val controller = attached ?: return
         val m = meta
-        val title = m?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
-            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }.orEmpty()
-        val artist = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: ""
+        val title = m.usableTitle()
+        if (title.isEmpty() && allowTitleGrace && LyricsStore.hasPlayer &&
+            LyricsStore.mediaController === controller && hadTitle) {
+            if (!waitingForTitle) {
+                waitingForTitle = true
+                handler.postDelayed(missingTitle, 450L)
+            }
+            return
+        }
+        handler.removeCallbacks(missingTitle)
+        waitingForTitle = false
+        hadTitle = title.isNotEmpty()
+        val artist = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: m?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.takeIf { it.isNotBlank() }.orEmpty()
         val art = m?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: m?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)

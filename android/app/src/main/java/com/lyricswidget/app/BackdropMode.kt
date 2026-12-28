@@ -24,6 +24,13 @@ internal enum class BackdropMode(val preference: String, val needsPhotoLayer: Bo
         if (this == OFF || this == PHOTO || showingLocalPhoto) 1f else 0.38f
 
     companion object {
+        /** A choice made in another theme does not override Liquid Glass. */
+        fun forAppearance(themeId: String, global: String?, glassOverride: String?): BackdropMode {
+            fun decode(value: String?) = entries.firstOrNull { it.preference == value }
+            return if (themeId == "glass") decode(glassOverride) ?: BLURRED
+            else decode(global) ?: if (themeId == "wallpaper") TRANSPARENT else OFF
+        }
+
         fun fromPreference(pref: String): BackdropMode =
             entries.firstOrNull { it.preference == pref } ?: OFF
     }

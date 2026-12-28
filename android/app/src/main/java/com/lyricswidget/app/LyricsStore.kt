@@ -25,6 +25,7 @@ object LyricsStore {
     private var revision = -1L
     private var pendingLocal: Runnable? = null
     private var pendingWatchdog: Runnable? = null
+    private var pendingRetry: Runnable? = null
     private val pendingSave = Runnable { event("savePending", notify = false) }
 
     var hasPlayer = false
@@ -89,13 +90,24 @@ object LyricsStore {
         NativeLyrics.call("editorStamp", "text" to draft, "now" to now()) as? String
 
     internal fun saveEditor(text: String, done: (Boolean) -> Unit) {
-        val disposition = event("editorPrepare", "text" to text) as? JSONObject
-        if (disposition == null) { done(false); return }
+        saveLyrics(text, null, done)
+    }
+
+    internal fun importTarget(): String? = NativeLyrics.call("importTarget") as? String
+
+    internal fun importLrc(text: String, target: String, done: (Boolean) -> Unit) {
+        saveLyrics(text, target, done)
+    }
+
+    private fun saveLyrics(text: String, target: String?, done: (Boolean) -> Unit) {
         val g = generation
+        val op = if (target == null) "editorPrepare" else "importPrepare"
+        val disposition = event(op, "text" to text, "target" to target, notify = false) as? JSONObject
+        if (disposition == null) { done(false); return }
         LibraryIo.worker.execute {
             val ok = write(disposition)
             main.post {
-                if (ok) event("editorDone", "g" to g, "text" to text)
+                if (ok) event("editorDone", "g" to g, "text" to text, "target" to target)
                 done(ok)
             }
         }
@@ -151,7 +163,6 @@ object LyricsStore {
     fun notifyPicker(open: Boolean) { event("picker", "open" to open) }
     fun syncTo(i: Int) { event("sync", "i" to i) }
     fun nudge(delta: Double) { event("nudge", "delta" to delta.takeIf { it.isFinite() }) }
-    fun importLrc(text: String): Boolean = event("import", "text" to text) == true
 
     fun prev() { event("transport", "action" to "prev", notify = false) }
     fun next() { event("transport", "action" to "next", notify = false) }
@@ -219,6 +230,13 @@ object LyricsStore {
                     if (delay == 0L) task.run()
                     else { pendingLocal = task; main.postDelayed(task, delay) }
                 } else task.run()
+            }
+            "retryOnline" -> {
+                pendingRetry?.let { main.removeCallbacks(it) }
+                val g = e.getLong("g")
+                pendingRetry = Runnable {
+                    if (g == generation) event("retryOnline", "g" to g)
+                }.also { main.postDelayed(it, e.getLong("delayMs")) }
             }
             "watchdog" -> {
                 pendingWatchdog?.let { main.removeCallbacks(it) }

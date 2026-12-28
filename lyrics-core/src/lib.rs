@@ -8,3 +8,7 @@ mod android_domain;
 mod platform_windows;
 #[cfg(any(windows, test, feature = "desktop-test"))]
 mod desktop;
+
+#[allow(dead_code)] // Some helpers are standalone review/test entry points.
+#[path = "windows_auto_search.rs"]
+mod auto_metadata;

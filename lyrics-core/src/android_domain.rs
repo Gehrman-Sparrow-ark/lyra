@@ -489,11 +489,15 @@ fn prefs(v: &Value) -> Result<Map<String, Value>> {
                         | "glass"
                         | "workflows"
                         | "wallpaper"
+                        | "ceramic"
                 )
             }),
             "appAccent" | "appThemePreset" => test(allowed_preset),
             "appMode" => test(|t| matches!(t, "system" | "light" | "dark")),
             "appBackdrop" => test(|t| matches!(t, "solid" | "transparent" | "blur" | "photo")),
+            "appGlassBackdrop" => {
+                test(|t| matches!(t, "" | "solid" | "transparent" | "blur" | "photo"))
+            }
             "bg" => test(safe_color),
             "line" => test(|t| t.is_empty() || safe_color(t)),
             _ => continue,
@@ -918,16 +922,6 @@ fn dispatch(v: &Value) -> Result<Value> {
             &song(&v["song"])?,
             v["embedded"] == true
         )),
-        "coverReleases" => json!(runtime()?.block_on(artwork::releases(&song(&v["song"])?))?),
-        "coverImage" | "coverAlbum" => {
-            use base64::{engine::general_purpose::STANDARD, Engine as _};
-            let image = if s(v, "op") == "coverAlbum" {
-                runtime()?.block_on(artwork::album_image(&song(&v["song"])?))?
-            } else {
-                runtime()?.block_on(artwork::image(s(v, "value"), false))?
-            };
-            json!(image.map(|bytes| STANDARD.encode(bytes)))
-        }
         "linkedStart" => json!(
             if v["hasPlayer"] == true && s(v, "requested") == s(v, "current") {
                 if v["ready"] == true && v["playing"] != true {
@@ -1020,6 +1014,14 @@ mod tests {
         json!({"title":title,"artist":artist,"album":"","player":player,"mediaId":id,"playedAt":played,"hasCover":cover})
     }
     #[test]
+    fn remote_cover_operations_are_no_longer_supported() {
+        for op in ["coverReleases", "coverAlbum", "coverImage"] {
+            let request = json!({"op": op, "song": {"title": "Synthetic", "artist": "Example"}});
+            assert!(call(&request.to_string(), false).contains("error"));
+        }
+    }
+
+    #[test]
     fn catalog_prefers_clean_title_and_keeps_cover_and_variant_order() {
         let payload = json!({"op":"catalog","songs":[item("Lyra – Song (Official Video)","YouTube Music","yt","a",8,false),
             item("Song","Lyra","spot","b",3,true), item("Song","Not Lyra","spot","c",6,false)]});
@@ -1111,6 +1113,13 @@ mod tests {
             backup(&v).unwrap(),
             json!({"appAccent":"chrome","appAppearance":"glass","preferredPlayer":"spotify","line":""})
         );
+        let mut glass = v.clone();
+        glass["settings"]["appGlassBackdrop"] = json!("");
+        assert_eq!(backup(&glass).unwrap()["appGlassBackdrop"], json!(""));
+        glass["settings"]["appGlassBackdrop"] = json!("transparent");
+        assert_eq!(backup(&glass).unwrap()["appGlassBackdrop"], json!("transparent"));
+        glass["settings"]["appGlassBackdrop"] = json!("not a mode");
+        assert!(backup(&glass).is_err());
         let mut bad = v.clone();
         bad["lyrics"] = json!({"../track.lrc":"unsafe"});
         assert_eq!(backup(&bad), Err("Invalid lyric filename in backup."));

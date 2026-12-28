@@ -172,10 +172,14 @@ pub(super) fn android_samples(v: &Value) -> Option<Value> {
                         (false, false, false, true) => 4,
                         _ => return None,
                     };
-                    Some((rank, index))
+                    // Never let an empty playing session mask another one
+                    // with usable metadata. Keep one attached while awaiting
+                    // callbacks if no eligible session has a title yet.
+                    let untitled = it["titled"].as_bool() == Some(false);
+                    Some((untitled, rank, !flag(it, "attached"), index))
                 })
                 .min();
-            json!(candidate.map(|(_, i)| i))
+            json!(candidate.map(|(_, _, _, i)| i))
         }
         "lyricClock" => {
             json!((number(v, "position") + number(v, "lead")) * number(v, "percent") / 100.0)
@@ -203,6 +207,18 @@ pub(super) fn speed_estimate(reference: f64, last_line: f64, song: f64) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_prefers_titled_then_attached_and_still_waits_for_a_title() {
+        let pick = |choices: Value| android_samples(&json!({"op":"pickSession","choices":choices})).unwrap();
+        let blank = json!({"local":true,"playing":true,"titled":false});
+        let active = json!({"playing":true,"titled":true});
+        let current = json!({"playing":true,"titled":true,"attached":true});
+        assert_eq!(pick(json!([blank,active])), 1);
+        assert_eq!(pick(json!([active,current])), 1);
+        assert_eq!(pick(json!([blank])), 0);
+        assert_eq!(pick(json!([{"titled":true}])), Value::Null);
+    }
+
     #[test]
     fn y_music_ignores_stale_snapshots_freezes_on_pause_and_applies_seek_to_zero() {
         let mut y = YMusic::default();

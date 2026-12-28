@@ -56,6 +56,7 @@ object Prefs {
         get() = sp.getStringSet("addedPlayers", emptySet()).orEmpty().filter(::musicPackageName).toSet()
         set(value) { sp.edit().putStringSet("addedPlayers", value.filter(::musicPackageName).take(30).toSet()).apply() }
     var appBackdrop by StrP("appBackdrop", "solid")
+    var appGlassBackdrop by StrP("appGlassBackdrop", "")
     var refreshRateHz by IntP("refreshRateHz", 0)
     var autoUpdate by BoolP("autoUpdate", false)
 

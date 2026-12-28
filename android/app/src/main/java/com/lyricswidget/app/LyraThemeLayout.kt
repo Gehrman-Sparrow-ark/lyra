@@ -16,7 +16,7 @@ import androidx.core.graphics.ColorUtils
 import kotlin.math.min
 
 /** Theme chrome changes layout and materials; it never changes the selected palette or functions. */
-internal enum class ThemeDock { STOCK, GARDEN, BEVEL, LEDGER, CONSOLE, CAPSULE, RAIL, SHEET }
+internal enum class ThemeDock { STOCK, GARDEN, BEVEL, LEDGER, CONSOLE, CAPSULE, RAIL, SHEET, FLOAT }
 internal enum class ThemeTile { VERTICAL, FEATURE, ROW }
 
 internal data class ThemeLayout(
@@ -29,7 +29,7 @@ internal data class ThemeLayout(
 ) {
     fun rows(size: Int): List<IntRange> {
         val pattern = when (dock) {
-            ThemeDock.STOCK, ThemeDock.SHEET -> intArrayOf(2)
+            ThemeDock.STOCK, ThemeDock.SHEET, ThemeDock.FLOAT -> intArrayOf(2)
             ThemeDock.GARDEN, ThemeDock.CONSOLE -> intArrayOf(1, 2, 2)
             ThemeDock.BEVEL -> intArrayOf(2, 1, 2)
             ThemeDock.CAPSULE -> intArrayOf(2, 2, 1)
@@ -63,6 +63,7 @@ internal fun LyraAppearance.layout() = when (this) {
     LyraAppearance.GLASS -> ThemeLayout(ThemeDock.CAPSULE, 16, 12, 78, 30f, 116)
     LyraAppearance.WORKFLOWS -> ThemeLayout(ThemeDock.RAIL, 12, 5, 62, 25f, 58)
     LyraAppearance.WALLPAPER -> ThemeLayout(ThemeDock.SHEET, 13, 8, 64, 24f, 88)
+    LyraAppearance.CERAMIC -> ThemeLayout(ThemeDock.FLOAT, 18, 12, 72, 31f, 106)
 }
 
 /** Painted once per drawable bounds. No bitmap assets, runtime blur, or continuous invalidation. */
@@ -84,6 +85,7 @@ internal class ThemeCanvas(
         val w = bounds.width().toFloat().coerceAtLeast(1f)
         val h = bounds.height().toFloat().coerceAtLeast(1f)
         val tint = when (appearance) {
+            LyraAppearance.CERAMIC -> 0f
             LyraAppearance.BOTANICAL -> 0.22f
             LyraAppearance.FUTURE, LyraAppearance.GLASS -> 0.13f
             else -> 0.04f
@@ -92,8 +94,13 @@ internal class ThemeCanvas(
             ColorUtils.blendARGB(base, accent, tint), base, secondary
         ), null, Shader.TileMode.CLAMP)
         gleam = RadialGradient(w * 0.77f, h * 0.18f, w * 0.78f, intArrayOf(
-            accent.withAlpha(if (appearance == LyraAppearance.GLASS) 0.24f else 0.12f),
-            accent.withAlpha(0f)
+            (if (appearance == LyraAppearance.CERAMIC) 0xffffffff.toInt() else accent)
+                .withAlpha(when (appearance) {
+                    LyraAppearance.GLASS -> 0.24f
+                    LyraAppearance.CERAMIC -> if (ColorUtils.calculateLuminance(base) > 0.4) 0.42f else 0.04f
+                    else -> 0.12f
+                }),
+            (if (appearance == LyraAppearance.CERAMIC) 0xffffffff.toInt() else accent).withAlpha(0f)
         ), null, Shader.TileMode.CLAMP)
     }
 
@@ -172,6 +179,11 @@ internal class ThemeCanvas(
                     canvas.drawOval(RectF(w * (0.47f - n * 0.14f), -h * 0.13f,
                         w * (1.43f + n * 0.13f), h * (0.43f + n * 0.13f)), paint)
                 }
+            }
+            LyraAppearance.CERAMIC -> {
+                paint.shader = gleam
+                canvas.drawRect(0f, 0f, w, h, paint)
+                paint.shader = null
             }
             else -> Unit
         }

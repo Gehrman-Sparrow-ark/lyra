@@ -27,6 +27,10 @@ base64 = "0.22"
 sha2 = "0.10"
 tempfile = "3"
 
+once_cell = "1"
+strsim = "0.11"
+unicode-script = "0.5"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Media_Control", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 

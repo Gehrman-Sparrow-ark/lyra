@@ -12,6 +12,25 @@ const LEAD: f64 = 0.15;
 const MAX_LRC: usize = 512 * 1024;
 const MIN_SPEED: i32 = 50;
 const MAX_SPEED: i32 = 200;
+const RETRY_DELAYS_MS: [u64; 2] = [3_000, 12_000];
+
+fn local_conflict(duration: f64, length: f64, speed: i32) -> bool {
+    // A deliberately retimed save can differ from the source recording.
+    // A missing length is not evidence against a previously saved lyric.
+    duration > 0.0
+        && length > 0.0
+        && (length - duration).abs() > 8.0
+        && (length - duration * f64::from(speed.clamp(MIN_SPEED, MAX_SPEED)) / 100.0).abs() > 8.0
+}
+
+fn recording_length(c: &Candidate) -> f64 {
+    let tagged = tagged_duration(&c.lrc);
+    if tagged > 0.0 {
+        tagged
+    } else {
+        c.duration
+    }
+}
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
@@ -143,6 +162,8 @@ pub(super) struct AndroidState {
     online_running: bool,
     online_finished: bool,
     duration_retry: bool,
+    retry_count: usize,
+    retry_at: Option<f64>,
     user_selected: bool,
     busy: bool,
     since: f64,
@@ -212,6 +233,18 @@ impl AndroidState {
             .clamp(i64::from(MIN_SPEED), i64::from(MAX_SPEED)) as i32;
     }
 
+    // Keep picker state small across activity recreation. The generation also
+    // rejects a switch away and back while the document picker was open.
+    fn import_target(&self) -> Option<String> {
+        if !self.has_player || self.title.trim().is_empty()
+            || self.lyric_key.as_ref() != Some(&self.identity())
+        {
+            return None;
+        }
+        let key = json!([self.generation, self.lyric_key]).to_string();
+        Some(format!("{:x}", Sha256::digest(key.as_bytes())))
+    }
+
     fn editor_text(&self) -> String {
         with_offset(
             &with_length(&self.lrc, self.reference_duration),
@@ -246,7 +279,7 @@ impl AndroidState {
 
     fn job(&self, id: &str) -> Value {
         json!({"type":id,"g":self.generation,"title":self.title,"artist":self.artist,
-            "album":self.album,"duration":self.duration,"query":self.query,
+            "album":self.album,"duration":self.duration,"query":self.query,"speed":self.speed,
             "delayMs":if id == "local" && !self.force { 85 } else { 0 },
             "dir":self.dir,"cache":self.cache,"force":self.force})
     }
@@ -273,11 +306,38 @@ impl AndroidState {
         self.effects.push(self.job("online"));
     }
 
+    fn schedule_retry(&mut self, now: f64) {
+        if !self.query.is_empty() || !self.lines.is_empty() || self.user_selected {
+            return;
+        }
+        let Some(&base) = RETRY_DELAYS_MS.get(self.retry_count) else { return };
+        let delay = base + ((now * 1000.0) as u64 % 701);
+        self.retry_count += 1;
+        self.retry_at = Some(now + delay as f64 / 1000.0);
+        self.status = "lyric sources unavailable, retrying…".into();
+        self.effects.push(json!({"type":"retryOnline","g":self.generation,"delayMs":delay}));
+    }
+
+    fn retry_if_due(&mut self, now: f64) {
+        if !self.has_player || !(self.playing || self.starting || self.picker)
+            || self.busy || !self.query.is_empty() || self.user_selected || !self.lines.is_empty()
+            || !self.retry_at.is_some_and(|due| now + 0.002 >= due)
+        {
+            return;
+        }
+        self.retry_at = None;
+        self.generation += 1;
+        self.since = now;
+        self.online_finished = false;
+        self.force = true;
+        self.online();
+    }
+
     fn fetch(&mut self, force: bool, query: String, prefs: &Value, now: f64) {
         if self.title.is_empty() || (!force && self.lyric_key.as_ref() == Some(&self.identity())) {
             return;
         }
-        let keep = !query.is_empty()
+        let keep = (!query.is_empty() || self.user_selected || self.source == "Local")
             && self.lyric_key.as_ref() == Some(&self.identity())
             && !self.lines.is_empty();
         self.flush_save();
@@ -285,6 +345,8 @@ impl AndroidState {
         self.read_speed(prefs);
         self.query = query;
         self.force = force;
+        self.retry_at = None;
+        self.retry_count = 0;
         self.duration_retry = false;
         if !keep {
             self.user_selected = false;
@@ -308,7 +370,7 @@ impl AndroidState {
         self.online_running = false;
         self.online_finished = false;
         self.busy = true;
-        self.status = "checking saved lyrics…".into();
+        self.status = if keep { String::new() } else { "checking saved lyrics…".into() };
         self.effects.push(self.job("local"));
         self.effects
             .push(json!({"type":"watchdog","g":self.generation,"delayMs":30_000}));
@@ -321,13 +383,16 @@ impl AndroidState {
         }
         let prior = self.identity();
         let previous_known = self.known;
+        let gained_album = self.album.is_empty() && !text(v, "album").trim().is_empty();
         self.has_player = true;
         self.title = text(v, "title").into();
         self.artist = text(v, "artist").into();
-        self.album = text(v, "album").into();
         self.player = text(v, "player").into();
         self.media_id = text(v, "mediaId").into();
         let changed = prior != self.identity();
+        if changed || !text(v, "album").trim().is_empty() {
+            self.album = text(v, "album").trim().into();
+        }
         let duration = num(v, "duration").max(0.0);
         let late_duration = !changed
             && duration > 0.0
@@ -363,9 +428,10 @@ impl AndroidState {
         if changed {
             self.fetch(false, String::new(), &v["speeds"], now);
         } else {
-            if late_duration {
+            if late_duration || (gained_album && self.lines.is_empty()) {
                 self.rerank_for_duration(now);
             }
+            self.retry_if_due(now);
             self.tick(now);
         }
     }
@@ -374,9 +440,10 @@ impl AndroidState {
         if self.local_running
             || !self.query.is_empty()
             || self.user_selected
-            || self.source == "Local"
+            || (self.source == "Local"
+                && !local_conflict(self.duration, self.reference_duration, self.speed))
             || (self.reference_duration > 0.0
-                && (self.reference_duration - self.duration).abs() <= 8.0)
+                && (self.reference_duration * 100.0 / f64::from(self.speed.clamp(MIN_SPEED, MAX_SPEED)) - self.duration).abs() <= 8.0)
             || !(self.online_running || self.online_finished)
         {
             return;
@@ -385,9 +452,21 @@ impl AndroidState {
         self.since = now;
         self.online_running = false;
         self.online_finished = false;
-        self.duration_retry = true;
-        // Keep the existing lyrics visible while checking for the correct
-        // recording. The playback clock and local/edited offsets are untouched.
+        self.retry_at = None;
+        // A compatible save or explicit choice never reaches here. If duration
+        // arrived late, keep a conflicting local file in the picker, not on air.
+        if self.source == "Local" {
+            self.lines.clear();
+            self.lrc.clear();
+            self.reference_duration = 0.0;
+            self.last_lyric_time = 0.0;
+            self.source.clear();
+            self.offset = 0.0;
+            self.idx = -1;
+            self.cur_index = -1;
+            self.changed_payload();
+        }
+        self.duration_retry = !self.lines.is_empty();
         self.online();
         self.effects
             .push(json!({"type":"watchdog","g":self.generation,"delayMs":30_000}));
@@ -405,10 +484,13 @@ impl AndroidState {
             self.local_running = false;
             self.online_running = false;
             self.busy = false;
-            // Reconnect must retry a cancelled search.
-            self.lyric_key = None;
-            self.media_id.clear();
-            self.player.clear();
+            // A transient detached controller should not erase a local
+            // or selected lyric on reconnect.
+            if self.lines.is_empty() {
+                self.lyric_key = None;
+                self.media_id.clear();
+                self.player.clear();
+            }
         }
     }
 
@@ -422,6 +504,7 @@ impl AndroidState {
             return false;
         }
         self.flush_save();
+        self.retry_at = None;
         self.cur_index = idx as i32;
         self.lrc = candidate.lrc;
         let duration = tagged_duration(&self.lrc);
@@ -456,76 +539,78 @@ impl AndroidState {
         true
     }
 
+    fn remap_selection(&mut self) {
+        self.cur_index = self.local.iter().chain(&self.online)
+            .position(|c| c.lrc == self.lrc)
+            .map_or(-1, |i| i as i32);
+    }
+
     fn result(&mut self, v: &Value, now: f64, local: bool) {
-        if v["g"].as_u64() != Some(self.generation) || !self.has_player {
+        if v["g"].as_u64() != Some(self.generation) || !self.has_player
+            || (local && !self.local_running) || (!local && !self.online_running)
+        {
             return;
         }
-        let SearchResult {
-            candidates,
-            net_errors,
-            ..
-        } = serde_json::from_value(v["result"].clone()).unwrap_or_default();
+        let parsed = serde_json::from_value::<SearchResult>(v["result"].clone());
+        let failed = yes(v, "failed") || parsed.is_err();
+        let SearchResult { candidates, net_errors } = parsed.unwrap_or_default();
         if local {
             self.local_running = false;
             self.local = candidates;
             self.changed_payload();
-            // Like the desktop backend, render a saved local lyric immediately
-            // and still collect automatic alternatives in the background.
-            if self.query.is_empty() && !self.local.is_empty() {
-                self.apply(0, false, now);
+            if self.query.is_empty() && self.lines.is_empty() && !self.user_selected {
+                if let Some(i) = self.local.iter().position(|c| {
+                    !local_conflict(self.duration, recording_length(c), self.speed)
+                }) {
+                    self.apply(i, false, now);
+                }
+            } else if !self.lines.is_empty() {
+                self.remap_selection();
             }
             self.online();
-        } else {
-            self.online_running = false;
-            self.online_finished = true;
-            self.busy = false;
-            self.online = candidates;
-            self.changed_payload();
-            if std::mem::take(&mut self.duration_retry) && !self.lines.is_empty() {
-                let close = self.online.iter().position(|c| {
-                    let tagged = tagged_duration(&c.lrc);
-                    let length = if tagged > 0.0 { tagged } else { c.duration };
-                    c.score >= 0.55 && length > 0.0 && (length - self.duration).abs() <= 8.0
-                });
-                if let Some(i) = close.filter(|_| !self.user_selected) {
-                    self.apply(self.local.len() + i, false, now);
-                } else {
-                    self.cur_index = self
-                        .local
-                        .iter()
-                        .chain(&self.online)
-                        .position(|c| c.lrc == self.lrc)
-                        .map_or(-1, |i| i as i32);
-                }
-                return;
-            }
-            if self.lines.is_empty() {
-                if self.local.is_empty() && self.online.is_empty() {
-                    self.status = if yes(v, "failed") {
-                        "search failed, tap ↻ to retry"
-                    } else if net_errors > 0 {
-                        "couldn't reach the lyric sources, tap ↻ to retry"
-                    } else {
-                        "no lyrics found, tap ↻ to retry"
-                    }
-                    .into();
-                } else if self.query.is_empty()
-                    && self
-                        .local
-                        .iter()
-                        .chain(&self.online)
-                        .next()
-                        .is_some_and(|c| c.score >= 0.55)
-                {
-                    self.apply(0, false, now);
-                } else {
-                    self.status = format!(
-                        "{} possible matches, tap ☰ to choose",
-                        self.local.len() + self.online.len()
-                    );
-                }
-            }
+            return;
         }
+        self.online_running = false;
+        self.online_finished = true;
+        self.busy = false;
+        self.online = candidates;
+        self.changed_payload();
+        let reranking = std::mem::take(&mut self.duration_retry);
+        if !self.lines.is_empty() {
+            if reranking && self.query.is_empty() && !self.user_selected && self.source != "Local" {
+                self.apply_top_online(now);
+            }
+            self.remap_selection();
+            self.status.clear();
+            return;
+        }
+        // Incompatible local edits remain selectable, but use the first
+        // playable online result in ranked order for an automatic lookup.
+        if self.query.is_empty() && !self.user_selected && self.apply_top_online(now) {
+            return;
+        }
+        self.status = if !self.local.is_empty() || !self.online.is_empty() {
+            format!("{} possible matches, tap ☰ to choose", self.candidate_count())
+        } else if failed {
+            "search failed, tap ↻ to retry".into()
+        } else if net_errors > 0 {
+            "no lyrics matched; some source requests failed, tap ↻ to retry".into()
+        } else {
+            "no lyrics found, tap ↻ to retry".into()
+        };
+        if failed || net_errors > 0 {
+            self.schedule_retry(now);
+        }
+    }
+
+    fn apply_top_online(&mut self, now: f64) -> bool {
+        let start = self.local.len();
+        (0..self.online.len()).any(|i| self.apply(start + i, false, now))
+    }
+
+    fn candidate_count(&self) -> usize {
+        let total = self.local.len() + self.online.len();
+        if self.query.is_empty() { total.min(crate::search::AUTO_PICKER_LIMIT) } else { total }
     }
 
     fn speed_estimate(&self) -> Value {
@@ -563,7 +648,7 @@ impl AndroidState {
         if v["rev"].as_u64() != Some(self.revision) {
             snapshot["lines"] = json!(&self.lines);
             snapshot["candidates"] =
-                json!(self.local.iter().chain(&self.online).collect::<Vec<_>>());
+                json!(self.local.iter().chain(&self.online).take(self.candidate_count()).collect::<Vec<_>>());
         }
         snapshot
     }
@@ -584,12 +669,13 @@ impl AndroidState {
             "reload" if self.has_player => self.fetch(true, String::new(), &v["speeds"], now),
             "search" if self.has_player => {
                 let query = text(v, "query").trim();
-                if !query.is_empty() || !self.query.is_empty() {
+                if !query.is_empty() || !self.query.is_empty() || !self.busy {
                     self.fetch(true, query.into(), &v["speeds"], now);
                 }
             }
             "localResult" => self.result(v, now, true),
             "onlineResult" => self.result(v, now, false),
+            "retryOnline" if v["g"].as_u64() == Some(self.generation) => self.retry_if_due(now),
             "watchdog"
                 if v["g"].as_u64() == Some(self.generation)
                     && self.busy
@@ -600,16 +686,20 @@ impl AndroidState {
                     && now >= self.since + 29.9 =>
             {
                 self.generation += 1;
-                self.local_running = false;
+                let stalled_local = std::mem::take(&mut self.local_running);
                 self.online_running = false;
                 self.busy = false;
-                if self.lines.is_empty() {
+                if stalled_local && self.query.is_empty() {
+                    // Ignore the eventual local completion; its generation is obsolete.
+                    self.online();
+                } else if self.lines.is_empty() {
                     self.status = "search timed out, tap ↻ to retry".into();
                 }
             }
             "picker" => {
                 self.picker = yes(v, "open");
                 if self.picker {
+                    self.retry_if_due(now);
                     self.online();
                 }
             }
@@ -632,7 +722,8 @@ impl AndroidState {
                 }
             }
             "nudge" if !self.lines.is_empty() => {
-                self.offset = ((self.offset + num(v, "delta")) * 1000.0).round() / 1000.0;
+                let delta = num(v, "delta") * f64::from(self.speed) / 100.0;
+                self.offset = ((self.offset + delta) * 1000.0).round() / 1000.0;
                 self.user_selected = true;
                 self.save_pending = true;
                 self.effects.push(json!({"type":"saveLater","delayMs":700}));
@@ -647,7 +738,7 @@ impl AndroidState {
                     v["value"].as_i64()
                 };
                 if let Some(want) = want {
-                    self.user_selected = true;
+                    self.user_selected = !self.lines.is_empty();
                     self.speed = want.clamp(i64::from(MIN_SPEED), i64::from(MAX_SPEED)) as i32;
                     self.effects
                         .push(json!({"type":"speed", "key":self.speed_key(), "value":self.speed}));
@@ -679,9 +770,14 @@ impl AndroidState {
                     Value::Null
                 }
             }
-            "editorPrepare" if self.has_player && self.lyric_key.is_some() => {
+            "importTarget" => return json!(self.import_target()),
+            "editorPrepare" | "importPrepare"
+                if self.has_player && self.lyric_key.as_ref() == Some(&self.identity()) =>
+            {
                 let lrc = text(v, "text");
                 if lrc.len() <= MAX_LRC
+                    && (text(v, "op") == "editorPrepare"
+                        || (self.import_target().as_deref() == Some(text(v, "target")) && timed(lrc)))
                     && parse_lrc(lrc)
                         .0
                         .iter()
@@ -691,26 +787,24 @@ impl AndroidState {
                     outcome = self.write_effect(lrc.into());
                 }
             }
-            "editorDone" if self.has_player && v["g"].as_u64() == Some(self.generation) => {
+            "editorDone"
+                if self.has_player
+                    && v["g"].as_u64() == Some(self.generation)
+                    && self.lyric_key.as_ref() == Some(&self.identity())
+                    && (v["target"].is_null()
+                        || self.import_target().as_deref() == Some(text(v, "target"))) =>
+            {
                 self.generation += 1;
                 self.local_running = false;
                 self.online_running = false;
                 self.online_finished = false;
                 self.busy = false;
+                self.user_selected = true;
+                self.duration_retry = false;
                 self.local = vec![self.user_candidate(text(v, "text"))];
                 self.online.clear();
                 self.changed_payload();
                 outcome = json!(self.apply(0, false, now));
-            }
-            "import"
-                if self.has_player
-                    && self.lyric_key.is_some()
-                    && text(v, "text").len() <= MAX_LRC
-                    && timed(text(v, "text")) =>
-            {
-                self.local.insert(0, self.user_candidate(text(v, "text")));
-                self.changed_payload();
-                outcome = json!(self.apply(0, true, now));
             }
             _ => {}
         }
@@ -732,6 +826,9 @@ impl AndroidState {
 pub(super) fn parse_util(v: &Value) -> Option<Value> {
     let lrc = text(v, "text");
     Some(match text(v, "op") {
+        "localConflict" => json!(local_conflict(
+            num(v, "duration"), num(v, "length"), v["speed"].as_i64().unwrap_or(100) as i32,
+        )),
         "parse" => json!(parse_lrc(lrc)),
         "synced" => json!(timed(lrc)),
         "taggedDuration" => json!(tagged_duration(lrc)),
@@ -780,6 +877,175 @@ mod tests {
         json!({"op":"media","now":at,"has":true,"known":true,"title":title,"artist":"A",
             "player":"test","position":pos,"playing":playing,"duration":200.0,"rate":1.0})
     }
+    fn fixture(cue: &str, duration: f64) -> Candidate {
+        Candidate {
+            source: "fixture".into(),
+            score: 0.95,
+            lrc: format!("[00:01]{cue}\n[00:05]two\n[00:08]three"),
+            duration,
+            ..Default::default()
+        }
+    }
+
+    fn answer(op: &str, g: u64, now: f64, candidates: Vec<Candidate>, errors: usize) -> Value {
+        json!({"op":op,"g":g,"now":now,"result":{"candidates":candidates,"net_errors":errors}})
+    }
+
+    fn start_auto(s: &mut AndroidState) -> u64 {
+        s.action(&media(1.0, "test song", 0.0, true));
+        let g = s.generation;
+        s.action(&answer("localResult", g, 1.1, vec![], 0));
+        g
+    }
+
+    #[test]
+    fn first_playable_ranked_online_is_temporary_and_never_used_for_typed_search() {
+        for query in ["", "typed query"] {
+            let mut s = AndroidState::default();
+            s.action(&media(1.0, "Track", 5.0, true));
+            if !query.is_empty() {
+                s.action(&json!({"op":"search","query":query,"now":1.1}));
+            }
+            let g = s.generation;
+            s.action(&answer("localResult", g, 1.2, vec![], 0));
+            let invalid = Candidate { source: "invalid".into(), lrc: "untimed fixture".into(), ..Default::default() };
+            let mut first = fixture("first playable", 200.0);
+            first.score = 0.47;
+            let mut second = fixture("second playable", 200.0);
+            second.score = 0.46;
+            let output = s.action(&answer("onlineResult", g, 2.0, vec![invalid, first, second], 1));
+            assert_eq!(s.online.len(), 3);
+            assert_eq!(s.cur_index, if query.is_empty() { 1 } else { -1 });
+            assert_eq!(s.lrc.contains("first playable"), query.is_empty());
+            assert!(!s.user_selected);
+            assert!(s.retry_at.is_none());
+            assert!(!output["effects"].as_array().into_iter().flatten().any(|effect| effect["type"] == "write"));
+        }
+    }
+
+    #[test]
+    fn duration_rerank_uses_online_order_but_preserves_manual_or_local_lyrics() {
+        for (source, manual) in [("online", false), ("online", true), ("Local", false)] {
+            let mut s = AndroidState::default();
+            let g = start_auto(&mut s);
+            s.online = vec![fixture("previous lyrics", 145.0)];
+            assert!(s.apply(0, false, 1.21));
+            s.source = source.into();
+            s.user_selected = manual;
+            s.duration_retry = true;
+            let mut first = fixture("ranked first", 194.0);
+            first.score = 0.47;
+            let mut second = fixture("ranked second", 200.0);
+            second.score = 0.46;
+            s.action(&answer("onlineResult", g, 2.0, vec![first, second], 0));
+            assert_eq!(s.lrc.contains("ranked first"), source != "Local" && !manual);
+        }
+    }
+
+    #[test]
+    fn transient_retry_recovers_when_same_song_resumes_but_does_not_duplicate() {
+        let mut s = AndroidState::default();
+        let g = start_auto(&mut s);
+        let err = s.action(&answer("onlineResult", g, 2.0, vec![], 1));
+        assert_eq!(err["effects"][0]["type"], "retryOnline");
+        assert!((3000..=3700).contains(&err["effects"][0]["delayMs"].as_u64().unwrap()));
+        s.action(&media(3.0, "test song", 3.0, false));
+        let alarm = json!({"op":"retryOnline","g":g,"now":6.0});
+        assert_eq!(s.action(&alarm)["effects"], json!([]));
+        let resumed = s.action(&media(8.0, "test song", 4.0, true));
+        assert_eq!(resumed["effects"][0]["type"], "online");
+        assert_eq!(resumed["effects"][0]["force"], true);
+        assert_eq!(s.action(&alarm)["effects"], json!([]));
+        s.action(&answer("onlineResult", g, 8.1, vec![fixture("old", 200.0)], 0));
+        assert!(s.lines.is_empty());
+        let current = s.generation;
+        s.action(&answer("onlineResult", current, 8.2, vec![fixture("ok", 200.0)], 1));
+        assert_eq!(s.lines[0].1, "ok");
+        assert!(s.retry_at.is_none());
+        assert_eq!(s.action(&media(90.0, "test song", 89.0, true))["effects"], json!([]));
+    }
+
+    #[test]
+    fn retry_is_bounded_and_blank_search_restarts_a_finished_lookup() {
+        let mut s = AndroidState::default();
+        let mut g = start_auto(&mut s);
+        for i in 0..2 {
+            let at = 2.0 + 20.0 * i as f64;
+            let failed = s.action(&json!({"op":"onlineResult","failed":true,"g":g,"now":at}));
+            assert_eq!(failed["effects"][0]["type"], "retryOnline");
+            assert!(failed["effects"][0]["delayMs"].as_u64().unwrap() >= RETRY_DELAYS_MS[i]);
+            let retry = s.action(&json!({"op":"retryOnline","g":g,"now":at + 15.0}));
+            assert_eq!(retry["effects"][0]["type"], "online");
+            g = s.generation;
+        }
+        assert_eq!(s.action(&answer("onlineResult", g, 43.0, vec![], 1))["effects"], json!([]));
+        assert_eq!(s.action(&media(140.0, "test song", 100.0, true))["effects"], json!([]));
+        let reset = s.action(&json!({"op":"search","query":" ","now":142.0}));
+        assert_eq!(reset["effects"][0]["type"], "local");
+        assert_eq!(s.retry_count, 0);
+        let g = s.generation;
+        s.action(&answer("localResult", g, 143.0, vec![], 0));
+        assert_eq!(s.action(&answer("onlineResult", g, 144.0, vec![], 0))["effects"], json!([]));
+    }
+
+    #[test]
+    fn picker_selection_cancels_queued_retry_and_survives_reload() {
+        let mut s = AndroidState::default();
+        s.action(&media(1.0, "test song", 0.0, true));
+        let g = s.generation;
+        let mut alternate = fixture("chosen", 145.0);
+        alternate.source = "local".into();
+        s.action(&answer("localResult", g, 1.1, vec![alternate], 0));
+        assert!(s.lines.is_empty());
+        s.action(&answer("onlineResult", g, 2.0, vec![], 1));
+        assert!(s.retry_at.is_some());
+        s.action(&json!({"op":"pick","i":0,"now":3.0}));
+        assert_eq!(s.action(&json!({"op":"retryOnline","g":g,"now":10.0}))["effects"], json!([]));
+        s.action(&json!({"op":"reload","now":11.0}));
+        let g = s.generation;
+        s.action(&answer("localResult", g, 11.1, vec![fixture("other", 200.0)], 0));
+        s.action(&answer("onlineResult", g, 11.2, vec![fixture("auto", 200.0)], 0));
+        assert_eq!(s.lines[0].1, "chosen");
+    }
+
+    #[test]
+    fn local_conflict_stays_in_picker_not_on_air_even_if_duration_arrives_late() {
+        assert!(!local_conflict(330.0, 165.0, 50));
+        for initial in [330.0, 0.0] {
+            let mut s = AndroidState::default();
+            let mut song = media(1.0, "version", 0.0, true);
+            song["duration"] = json!(initial);
+            s.action(&song);
+            let mut edit = fixture("short", 165.0);
+            edit.source = "local".into();
+            let g = s.generation;
+            s.action(&answer("localResult", g, 1.1, vec![edit], 0));
+            if initial == 0.0 {
+                assert_eq!(s.lines[0].1, "short");
+                song["duration"] = json!(330.0);
+                s.action(&song);
+            }
+            assert!(s.lines.is_empty());
+            assert_eq!(s.local.len(), 1);
+            let g = s.generation;
+            let done = s.action(&answer("onlineResult", g, 3.0, vec![fixture("full", 330.0)], 0));
+            assert_eq!(done["effects"], json!([]));
+            assert_eq!(s.cur_index, 1);
+            assert_eq!(s.lines[0].1, "full");
+        }
+    }
+
+    #[test]
+    fn timed_out_local_falls_back_online_and_ignores_stale_local() {
+        let mut s = AndroidState::default();
+        s.action(&media(1.0, "slow", 0.0, true));
+        let g = s.generation;
+        let timeout = s.action(&json!({"op":"watchdog","now":32.0,"g":g}));
+        assert_eq!(timeout["effects"][0]["type"], "online");
+        s.action(&answer("localResult", g, 33.0, vec![fixture("stale", 200.0)], 0));
+        assert!(s.lines.is_empty() && s.online_running);
+    }
+
     #[test]
     fn stale_results_and_debounced_persistence() {
         let mut s = AndroidState::default();
@@ -913,5 +1179,72 @@ mod tests {
         assert_eq!(s.position(6.0), 10.0);
         s.action(&media(6.0, "song", 0.0, true));
         assert_eq!(s.position(7.0), 1.0);
+    }
+
+    const IMPORT: &str = "[00:10.00]one\n[00:12.00]two\n[00:14.00]three";
+
+    #[test]
+    fn import_rejects_stale_picker_and_stale_completion() {
+        let mut s = AndroidState::default();
+        let mut first = media(0.0, "same", 0.0, false);
+        first["mediaId"] = json!("a");
+        let g = s.action(&first)["g"].clone();
+        let target = s.action(&json!({"op":"importTarget"}));
+        assert!(target.is_string());
+        let prepare = json!({"op":"importPrepare","target":target,"text":IMPORT});
+        let write = s.action(&prepare)["outcome"].clone();
+        assert_eq!(write["path"], filename("A", "same"));
+        assert!(s.lines.is_empty());
+        first["mediaId"] = json!("b");
+        s.action(&first);
+        let denied = s.action(&prepare);
+        assert!(denied["outcome"].is_null());
+        assert_eq!(denied["effects"], json!([]));
+        s.action(&json!({"op":"editorDone","g":g,"target":target,"text":IMPORT}));
+        assert!(s.lines.is_empty());
+        assert!(s.busy);
+    }
+
+    #[test]
+    fn import_applies_only_after_write_and_survives_late_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = AndroidState::default();
+        s.action(&json!({"op":"init","dir":dir.path()}));
+        let g = s.action(&media(0.0, "song", 0.0, false))["g"].clone();
+        let target = s.action(&json!({"op":"importTarget"}));
+        let mut prepare = json!({"op":"importPrepare","target":target,"text":"[00:01]one"});
+        assert!(s.action(&prepare)["outcome"].is_null());
+        prepare["text"] = json!(IMPORT);
+        let write = s.action(&prepare)["outcome"].clone();
+        assert!(!write_edit(&json!({"path":dir.path(),"text":IMPORT})));
+        assert!(s.lines.is_empty());
+        assert!(write_edit(&write));
+        assert_eq!(std::fs::read_to_string(dir.path().join(filename("A","song"))).unwrap(), IMPORT);
+        assert!(s.lines.is_empty());
+        s.action(&json!({"op":"editorDone","g":g,"target":target,"text":IMPORT}));
+        let old = s.user_candidate("[00:01.00]wrong");
+        for op in ["localResult", "onlineResult"] {
+            s.action(&json!({"op":op,"g":g,"result":{"candidates":[old],"net_errors":0}}));
+        }
+        assert_eq!(s.lrc, IMPORT);
+        assert!(s.user_selected && !s.busy);
+    }
+
+    #[test]
+    fn nudge_moves_song_time_by_half_a_second_at_each_speed() {
+        let mut s = AndroidState::default();
+        s.action(&media(0.0, "song", 0.0, false));
+        s.local = vec![s.user_candidate(IMPORT)];
+        assert!(s.apply(0, false, 0.0));
+        for percent in [50, 100, 200] {
+            s.action(&json!({"op":"speed","value":percent}));
+            let rate = f64::from(percent) / 100.0;
+            for delta in [0.5, -0.5] {
+                let before = (s.lines[0].0 - s.offset) / rate - LEAD;
+                s.action(&json!({"op":"nudge","delta":delta}));
+                let after = (s.lines[0].0 - s.offset) / rate - LEAD;
+                assert!((before - after - delta).abs() < 0.0001);
+            }
+        }
     }
 }

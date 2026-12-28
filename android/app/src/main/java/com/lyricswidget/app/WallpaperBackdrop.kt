@@ -14,6 +14,7 @@ internal class WallpaperBackdrop(
     private val activity: Activity,
     private val surface: Int,
     initialMode: BackdropMode,
+    private val frostFallback: Boolean = false,
     private val showPhoto: (Boolean) -> Unit
 ) {
     private val window get() = activity.window
@@ -71,7 +72,9 @@ internal class WallpaperBackdrop(
     }
 
     private fun updateTintAndPhoto() {
-        val visiblePhoto = mode.showLocalPhoto(hasPhoto, blurAvailable)
+        val visiblePhoto = mode.showLocalPhoto(
+            hasPhoto || (frostFallback && mode == BackdropMode.BLURRED), blurAvailable
+        )
         window.setBackgroundDrawable(ColorDrawable(surface.withAlpha(mode.backgroundOpacity(blurAvailable))))
         showPhoto(visiblePhoto)
         val bar = surface.withAlpha(mode.barOpacity(visiblePhoto))

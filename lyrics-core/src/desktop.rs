@@ -216,6 +216,7 @@ fn file_title(artist: &str, title: &str) -> String {
 struct Job {
     generation: u64,
     local: bool,
+    speed: u32,
     request: Request,
 }
 
@@ -480,6 +481,7 @@ impl State {
         Some(Job {
             generation: self.generation,
             local: true,
+            speed: self.speed,
             request: self.request()?,
         })
     }
@@ -495,6 +497,7 @@ impl State {
         Some(Job {
             generation: self.generation,
             local: false,
+            speed: self.speed,
             request,
         })
     }
@@ -530,23 +533,23 @@ impl State {
             self.online_finished = true;
             self.online = result.candidates;
             self.candidates_dirty = true;
-            if self.selected.is_none()
-                && self.query.is_empty()
-                && self.online.first().is_some_and(|c| c.score >= 0.55)
-            {
-                self.select(self.local.len(), false, now);
+            if self.selected.is_none() && self.query.is_empty() {
+                // Keep the provider's final ranked order. An automatic pick
+                // is temporary so users can still choose and save another.
+                let start = self.local.len();
+                (0..self.online.len()).any(|i| self.select(start + i, false, now));
             }
             if self.selected.is_none() {
                 self.status = if self.local.is_empty() && self.online.is_empty() {
                     if result.net_errors > 0 {
-                        "couldn't reach the lyric sources, press ↻ to retry".into()
+                        "no lyrics matched; some source requests failed, press ↻ to retry".into()
                     } else {
                         "no lyrics found, press ↻ to retry".into()
                     }
                 } else {
                     format!(
                         "{} possible matches, ☰ to choose",
-                        self.local.len() + self.online.len()
+                        self.candidate_count()
                     )
                 };
             } else {
@@ -554,6 +557,10 @@ impl State {
             }
             None
         }
+    }
+    fn candidate_count(&self) -> usize {
+        let total = self.local.len() + self.online.len();
+        if self.query.is_empty() { total.min(search::AUTO_PICKER_LIMIT) } else { total }
     }
     fn select(&mut self, index: usize, save: bool, now: f64) -> bool {
         let Some(c) = self.local.iter().chain(&self.online).nth(index).cloned() else {
@@ -822,6 +829,7 @@ impl State {
                 self.local
                     .iter()
                     .chain(&self.online)
+                    .take(self.candidate_count())
                     .map(|c| {
                         json!({"source":c.source,
                 "artist":c.artist,"title":c.title,"album":c.album,"duration":c.duration,
@@ -887,7 +895,7 @@ fn queue(job: Job) {
                 .await
                 .unwrap_or_default()
         } else {
-            search::online(&job.request).await
+            search::online_picker(&job.request, job.speed).await
         };
         core(|s| {
             let now = s.now();
@@ -1176,6 +1184,32 @@ mod tests {
         let reload = state.command("reload", &Value::Null, 2.0).unwrap();
         assert!(reload.request.force);
         assert_eq!(reload.request.title, "old");
+    }
+
+    #[test]
+    fn auto_uses_the_first_ranked_result_without_saving_and_manual_search_does_not() {
+        for query in ["", "typed query"] {
+            let temp = tempfile::tempdir().unwrap();
+            let lyrics = temp.path().join("lyrics");
+            let mut state = State::new(temp.path().join("state"), lyrics.clone(), temp.path());
+            state.media(Some(Sample {
+                title: "Track".into(),
+                position: Some(8.0),
+                ..Sample::default()
+            }), 0.0);
+            state.query = query.into();
+            let result = SearchResult {
+                candidates: vec![
+                    Candidate { source: "LRCLIB".into(), score: 0.47, lrc: "[00:01]first fixture".into(), ..Default::default() },
+                    Candidate { source: "NetEase".into(), score: 0.46, lrc: "[00:02]second fixture".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            };
+            state.finished(state.generation, false, result, 0.5);
+            assert_eq!(state.online.len(), 2);
+            assert_eq!(state.chosen, query.is_empty().then_some(0));
+            assert!(!lyrics.exists() || std::fs::read_dir(&lyrics).unwrap().next().is_none());
+        }
     }
 
     #[test]

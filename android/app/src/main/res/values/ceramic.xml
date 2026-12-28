@@ -1,0 +1,24 @@
+<resources>
+    <style name="LyraCeramicMaterial" parent="">
+        <item name="colorSurface">#EFF2F0</item>
+        <item name="colorSurfaceContainer">#EAF0EC</item>
+        <item name="colorSurfaceVariant">#E1E9E4</item>
+        <item name="colorOnSurface">#202B28</item>
+        <item name="colorOnSurfaceVariant">#465A52</item>
+        <item name="colorOutline">#6E8278</item>
+        <item name="android:statusBarColor">#EFF2F0</item>
+        <item name="android:navigationBarColor">#EFF2F0</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="LyraCeramicMint" parent="">
+        <item name="colorPrimary">#276C55</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#AEE9D0</item>
+        <item name="colorOnPrimaryContainer">#123C2E</item>
+        <item name="colorSecondary">#4D7968</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">#D7F0E6</item>
+        <item name="colorOnSecondaryContainer">#234437</item>
+    </style>
+</resources>

@@ -45,6 +45,7 @@ internal object PortableBackup {
             "widthPct" to Prefs.widthPct, "posX" to Prefs.posX, "posY" to Prefs.posY, "historyView" to Prefs.historyView,
             "appAppearance" to Prefs.appAppearance, "whiteLogo" to Prefs.whiteLogo, "appAccent" to legacyAccent(Prefs.appAccent),
             "appThemePreset" to lyraColor(Prefs.appAccent).id, "appMode" to Prefs.appMode, "appBackdrop" to Prefs.appBackdrop,
+            "appGlassBackdrop" to Prefs.appGlassBackdrop,
             "preferredPlayer" to legacyPlayer(Prefs.preferredPlayers.firstOrNull()),
             "preferredPlayers" to Prefs.preferredPlayers.joinToString("|"), "lyricsOnly" to Prefs.lyricsOnly,
             "addedPlayerPackages" to Prefs.addedPlayers.filter(::validAddedPlayer).sorted().joinToString("|"),

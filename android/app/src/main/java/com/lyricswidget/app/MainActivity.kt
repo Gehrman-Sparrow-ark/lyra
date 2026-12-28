@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
             val chosen = runCatching { WallpaperPhoto.import(app, uri, blur) }
             LibraryIo.main.post {
                 val expectedMode = if (blur) "blur" else "photo"
-                if (!isFinishing && !isDestroyed && Prefs.appBackdrop == expectedMode) {
+                if (!isFinishing && !isDestroyed && resolvedBackdrop == expectedMode) {
                     chosen.onSuccess {
                         applyWallpaperPhoto(it)
                         rebuildAtSameScroll()
@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searchButton: AppCompatImageButton
     private lateinit var searchBack: OnBackPressedCallback
     private lateinit var nav: View
+    private val ceramicTheme get() = appAppearance == LyraAppearance.CERAMIC
     private val themeLayout get() = appAppearance.layout()
     private val useRail get() = themeLayout.dock == ThemeDock.RAIL && resources.configuration.screenHeightDp >= 380
     private val destinationButtons = mutableListOf<View>()
@@ -102,12 +103,20 @@ class MainActivity : AppCompatActivity() {
     private val pages = listOf("Songs", "Style", "Lyrics", "System")
     private val pageIcons = listOf(R.drawable.ui_songs, R.drawable.ui_style, R.drawable.ui_lyrics, R.drawable.ui_system)
     private var searchOpen = false
-    private val resolvedBackdrop get() = if (appAppearance == LyraAppearance.WALLPAPER &&
-        !Prefs.sp.contains("appBackdrop")) "transparent" else Prefs.appBackdrop
+    private val resolvedBackdrop get() = BackdropMode.forAppearance(
+        appAppearance.id,
+        Prefs.appBackdrop.takeIf { Prefs.sp.contains("appBackdrop") },
+        Prefs.appGlassBackdrop
+    ).preference
+
+    private fun saveBackdrop(mode: BackdropMode) {
+        if (appAppearance == LyraAppearance.GLASS) Prefs.appGlassBackdrop = mode.preference
+        else Prefs.appBackdrop = mode.preference
+    }
     private val glass get() = resolvedBackdrop != "solid"
     // Keep an activity's widgets on the same palette until the replacement is ready.
     private lateinit var activeAccent: String
-    private val gradientTheme get() = activeAccent == "gradient"
+    private val gradientTheme get() = activeAccent == "gradient" && !ceramicTheme
     private var appearanceRefreshPending = false
     private var firstResume = true
     private var settingsPage: String? = null
@@ -136,11 +145,18 @@ class MainActivity : AppCompatActivity() {
     private var swipeIndex = 0
     private var songsById: Map<String, SavedSong> = emptyMap()
     private var swipeOrder: List<List<String>> = emptyList()
-    private var lastSwipeMatches: List<PlayedSong> = emptyList()
+    private data class SongCardShape(val id: String, val title: String, val subtitle: String)
+    private data class SongsLayout(
+        val mode: Int, val columns: Int, val shown: List<SongCardShape>, val swipeId: String?,
+        val emptyHistory: Boolean
+    )
+    private var lastSongsLayout: SongsLayout? = null
+    private var lastPlayerArtwork: Map<String, String> = emptyMap()
     private val selectedSongs = linkedSetOf<String>()
     private var selectingSongs = false
     private var shownSongIds = emptySet<String>()
     private val songRows = mutableMapOf<String, Pair<View, Int>>()
+    private val songArtworkRefresh = mutableMapOf<String, (PlayedSong) -> Unit>()
     private var selectionCount: TextView? = null
     private var selectionAll: com.google.android.material.checkbox.MaterialCheckBox? = null
     private var selectionDelete: View? = null
@@ -153,6 +169,150 @@ class MainActivity : AppCompatActivity() {
         LibraryIo.main.removeCallbacks(historyRedraw)
         LibraryIo.main.postDelayed(historyRedraw, 150L)
     }
+    private var pendingCover: SongCovers.Target? = null
+    private var coverRequest = 0L
+    private val coverPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pendingCover
+        pendingCover = null
+        if (uri != null && target != null) {
+            if (uri.scheme != "content" || !canApplyCustomCover(target)) {
+                toast("That song is no longer available for this cover selection.")
+            } else {
+                val owner = java.lang.ref.WeakReference(this)
+                val request = coverRequest
+                SongCovers.loadCustomPreview(applicationContext, target, uri) { preview ->
+                    val screen = owner.get()
+                    if (screen == null || screen.isFinishing || screen.isDestroyed ||
+                        screen.coverRequest != request || !screen.canApplyCustomCover(target)) {
+                        preview?.recycle()
+                    } else if (preview != null) {
+                        screen.showCoverCrop(target, preview)
+                    } else screen.toast("Couldn't open that image. Try a supported image under 12 MB.")
+                }
+            }
+        }
+    }
+
+    private fun showCoverCrop(target: SongCovers.Target, preview: Bitmap) {
+        val app = applicationContext
+        val dialog = lyraDialog().setTitle("Crop cover")
+        val screen = dialog.context
+        val crop = CoverCropView(screen, preview, cOnSurface)
+        val zoom = Slider(screen).apply {
+            contentDescription = "Crop zoom"
+            valueFrom = 1f
+            valueTo = CoverCropGeometry.MAX_ZOOM
+            value = 1f
+            addOnChangeListener { _, amount, fromUser -> if (fromUser) crop.setZoom(amount) }
+        }
+        crop.onZoomChanged = { amount -> zoom.value = amount }
+        val inset = dp(24)
+        val previewHeight = dp((resources.configuration.screenHeightDp * 0.46f).toInt().coerceIn(132, 360))
+        val box = LinearLayout(screen).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(inset, dp(6), inset, dp(8))
+            addView(label("Drag to move. Pinch or use the slider to zoom.", 13f, 0.82f),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            addView(crop, LinearLayout.LayoutParams(-1, previewHeight))
+            addView(zoom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        val body = ScrollView(screen).apply { addView(box, FrameLayout.LayoutParams(-1, -2)) }
+        val owner = java.lang.ref.WeakReference(this)
+        val editor = dialog.setView(body)
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Reset", null)
+            .setPositiveButton("Use crop") { _, _ ->
+                if (!canApplyCustomCover(target)) {
+                    toast("That song is no longer available for this cover selection.")
+                    return@setPositiveButton
+                }
+                SongCovers.setCustomCrop(app, target, preview, crop.bounds()) { saved ->
+                    owner.get()?.onCustomCoverChanged(target, saved, removing = false)
+                }
+            }.create()
+        editor.show()
+        editor.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener { crop.resetCrop() }
+    }
+
+    private fun canApplyCustomCover(target: SongCovers.Target): Boolean =
+        SongCovers.stillValid(target) && songCatalog(SongHistory.songs).any { it.display.catalogId == target.songId }
+
+    private fun onCustomCoverChanged(target: SongCovers.Target, success: Boolean, removing: Boolean) {
+        if (isFinishing || isDestroyed || !canApplyCustomCover(target)) return
+        if (success) {
+            // Keep the scroll position, swipe deck and other cards intact.
+            // An off-screen song will read its new artwork when rebound.
+            refreshSongArtwork(target.songId)
+            toast(if (removing) "Custom cover removed." else "Custom cover saved for this song.")
+        } else toast(if (removing) "Could not remove the custom cover."
+            else "Couldn't open that image. Try a supported image under 12 MB.")
+    }
+
+    private fun showCustomCover(song: PlayedSong) {
+        val target = SongCovers.capture(song.catalogId)
+        if (!canApplyCustomCover(target)) return
+        val items = if (SongCovers.hasCustom(this, song.catalogId)) {
+            arrayOf("Choose a different image", "Remove custom cover")
+        } else arrayOf("Choose an image")
+        val dialog = lyraDialog().setTitle("Custom cover")
+        val adapter = object : android.widget.ArrayAdapter<String>(
+            dialog.context, android.R.layout.select_dialog_item, android.R.id.text1, items
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = super.getView(position, null, parent)
+                val iconRes = when (position) {
+                    0 -> R.drawable.ui_add
+                    1 -> R.drawable.ui_delete
+                    else -> return row
+                }
+                val icon = themedIcon(context, iconRes)?.mutate() ?: return row
+                val text = row.findViewById<TextView>(android.R.id.text1) ?: return row
+                val start = text.paddingStart
+                val end = text.paddingEnd
+                val top = text.paddingTop
+                val bottom = text.paddingBottom
+                val height = maxOf(dp(48), text.minimumHeight)
+                if (row !== text) (text.parent as? ViewGroup)?.removeView(text)
+                text.setPaddingRelative(0, 0, 0, 0)
+                text.minimumHeight = 0
+                text.includeFontPadding = false
+                text.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                text.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                return LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = height
+                    setPaddingRelative(start, top, end, bottom)
+                    contentDescription = text.text
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    addView(ImageView(context).apply {
+                        setImageDrawable(icon)
+                        imageTintList = ColorStateList.valueOf(cOnSurface)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+                    addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+            }
+        }
+        dialog.setAdapter(adapter) { _, which ->
+            if (!canApplyCustomCover(target)) return@setAdapter
+            if (which == 0) {
+                coverRequest++
+                pendingCover = target
+                runCatching { coverPicker.launch(arrayOf("image/*")) }.onFailure {
+                    pendingCover = null
+                    toast("Android's image picker could not open.")
+                }
+            } else {
+                val owner = java.lang.ref.WeakReference(this)
+                SongCovers.removeCustom(applicationContext, target) { removed ->
+                    owner.get()?.onCustomCoverChanged(target, removed, removing = true)
+                }
+            }
+        }.setNegativeButton("Cancel", null).show()
+    }
+
     private var pendingAudioId: String? = null
     private val localLinks by lazy { getSharedPreferences("linked-audio", MODE_PRIVATE) }
     private val linkedAudio by lazy { LinkedAudio(this, ::updateLinkedAudio) }
@@ -173,9 +333,9 @@ class MainActivity : AppCompatActivity() {
                 localLinks.edit().putString(song.catalogId, uri.toString()).apply()
             } else toast("This file can play now, but Android won’t let Lyra keep the link.")
             val owner = java.lang.ref.WeakReference(this)
-            CoverRefresh.useEmbedded(applicationContext, song, uri) {
+            SongCovers.useEmbedded(applicationContext, song, uri) {
                 owner.get()?.takeIf { !it.isDestroyed && !it.isFinishing }?.let {
-                    it.renderSongs(force = true)
+                    it.refreshSongArtwork(song.catalogId)
                 }
             }
             playLinked(song, uri, explicit = true)
@@ -219,12 +379,19 @@ class MainActivity : AppCompatActivity() {
     private var speedDialog: androidx.appcompat.app.AlertDialog? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (!appearanceRefreshPending && key != "appAccent" && key != "appAppearance" && key != "appBackdrop")
+        if (!appearanceRefreshPending && key != "appAccent" && key != "appAppearance" && key != "appBackdrop" &&
+            key != "appGlassBackdrop")
             refreshPreview()
     }
     private val storeListener: () -> Unit = { updateNow() }
+    private var pendingImportTarget: String? = null
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importLrc(uri)
+        val target = pendingImportTarget
+        pendingImportTarget = null
+        if (uri != null) {
+            if (target == null || target != LyricsStore.importTarget()) toast("Song changed. Choose the file again.")
+            else importLrc(uri, target)
+        }
     }
 
     private val bgSwatches = listOf("#000000", "#0B0B10", "#1B1410", "#16213E", "#1F2A1F", "#2B1B2E", "#3B1F1F", "#2B2B2B", "#FFFFFF")
@@ -242,10 +409,17 @@ class MainActivity : AppCompatActivity() {
         activeAccent = Prefs.appAccent
         val palette = lyraColor(activeAccent).style
         if (palette != 0) theme.applyStyle(palette, true)
+        if (ceramicTheme) applyCeramicMaterial(this, defaultMint = activeAccent == "gradient")
         super.onCreate(savedInstanceState)
         LyricsStore.init(this)
 
         pendingAudioId = savedInstanceState?.getString("pendingAudioId")
+        pendingCover = savedInstanceState?.let { state ->
+            val id = state.getString("coverSongId") ?: return@let null
+            val process = state.getString("coverProcessId") ?: return@let null
+            SongCovers.Target(id, state.getLong("coverGeneration", -1), process).takeIf(SongCovers::stillValid)
+        }
+        pendingImportTarget = savedInstanceState?.getString("pendingImportTarget")
         currentPage = savedInstanceState?.getInt("page", 0)?.coerceIn(0, 3) ?: 0
         settingsPage = savedInstanceState?.getString("settingsPage")
             ?.takeIf { id -> settingsTiles[currentPage]?.any { it.title == id } == true }
@@ -264,7 +438,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val backdropMode = BackdropMode.fromPreference(resolvedBackdrop)
-        wallpaper = WallpaperBackdrop(this, cSurface, backdropMode) { shown ->
+        val frostFallback = appAppearance == LyraAppearance.GLASS && backdropMode == BackdropMode.BLURRED
+        wallpaper = WallpaperBackdrop(this, cSurface, backdropMode, frostFallback) { shown ->
             if (::wallpaperLayer.isInitialized) wallpaperLayer.visibility = if (shown) View.VISIBLE else View.GONE
         }
         val photoLayer = backdropMode.needsPhotoLayer
@@ -278,7 +453,10 @@ class MainActivity : AppCompatActivity() {
         backdropRoot = root
         root.addView(buildToolbar(), LinearLayout.LayoutParams(-1, -2))
         root.addView(View(this).apply {
-            background = lyraAccentRule(this@MainActivity, activeAccent, dp(2).toFloat())
+            background = if (ceramicTheme) GradientDrawable().apply {
+                cornerRadius = dp(2).toFloat()
+                setColor(cPrimary.withAlpha(0.45f))
+            } else lyraAccentRule(this@MainActivity, activeAccent, dp(2).toFloat())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(-1, dp(2)).apply { setMargins(dp(16), 0, dp(16), dp(7)) })
         searchBox = buildSearchBox()
@@ -298,7 +476,8 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, searchBack)
         previewHost = WidgetPreviewFrame(this).apply {
             setPadding(dp(8), dp(16), dp(8), dp(16))
-            background = GradientDrawable(
+            background = if (ceramicTheme) ceramicPanel(20, cSurface, recessed = true)
+            else GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 if (gradientTheme) intArrayOf(0xFF19575B.toInt(), 0xFF2C285C.toInt(), 0xFF263791.toInt())
                 else intArrayOf(0xFF2A3350.toInt(), 0xFF8C8196.toInt(), 0xFFC9B79C.toInt())
@@ -341,7 +520,9 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, dp(1)))
             nav = if (themeLayout.dock == ThemeDock.STOCK) buildStockDock() else buildThemeDock()
             root.addView(nav, LinearLayout.LayoutParams(-1, -2).apply {
-                if (themeLayout.dock in setOf(ThemeDock.CAPSULE, ThemeDock.GARDEN, ThemeDock.BEVEL)) {
+                if (ceramicTheme) {
+                    marginStart = dp(16); marginEnd = dp(16); topMargin = dp(6); bottomMargin = dp(10)
+                } else if (themeLayout.dock in setOf(ThemeDock.CAPSULE, ThemeDock.GARDEN, ThemeDock.BEVEL)) {
                     marginStart = dp(12); marginEnd = dp(12); topMargin = dp(4); bottomMargin = dp(8)
                 } else if (themeLayout.dock != ThemeDock.STOCK) {
                     marginStart = dp(6); marginEnd = dp(6); bottomMargin = dp(4)
@@ -353,6 +534,7 @@ class MainActivity : AppCompatActivity() {
             wallpaperImage = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                if (frostFallback) background = FrostedGlassBackdrop(cSurface, cPrimary)
             }
             wallpaperLayer = FrameLayout(this).apply {
                 visibility = View.GONE
@@ -394,6 +576,12 @@ class MainActivity : AppCompatActivity() {
         outState.putString("settingsPage", settingsPage)
         outState.putInt("settingsHubScroll", settingsHubScroll)
         outState.putString("pendingAudioId", pendingAudioId)
+        pendingCover?.let { target ->
+            outState.putString("coverSongId", target.songId)
+            outState.putLong("coverGeneration", target.generation)
+            outState.putString("coverProcessId", target.processId)
+        }
+        outState.putString("pendingImportTarget", pendingImportTarget)
         outState.putInt("page", currentPage)
         outState.putString("songQuery", songQuery)
         outState.putBoolean("searchOpen", searchOpen)
@@ -498,8 +686,17 @@ class MainActivity : AppCompatActivity() {
             if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
 
+    private fun ceramicPanel(rounding: Int, color: Int, recessed: Boolean = false, opacity: Float = 1f) =
+        CeramicPanel(color, dp(rounding).toFloat(), resources.displayMetrics.density, recessed, opacity)
+
+    private fun ceramicMarkBackground(): Int = if (activeAccent == "gradient")
+        themeColor(com.google.android.material.R.attr.colorPrimaryContainer)
+    else ColorUtils.blendARGB(cCard, cPrimary, 0.20f)
+
     private fun panelBackground(rounding: Int, color: Int, alpha: Float = 0.55f): android.graphics.drawable.Drawable {
         val opacity = if (glass) alpha else 1f
+        if (ceramicTheme && rounding > 0) return ceramicPanel(appAppearance.radius(rounding), color,
+            opacity = if (glass) opacity.coerceAtLeast(0.8f) else opacity)
         if (appAppearance == LyraAppearance.FUTURE && rounding > 0)
             return ConsolePanel(color.withAlpha(opacity), cPrimary.withAlpha(0.67f), dp(12).toFloat())
         if (appAppearance != LyraAppearance.CLASSIC)
@@ -578,13 +775,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun LinearLayout.segmented(title: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
         addView(label(title))
-        val group = MaterialButtonToggleGroup(context).apply { isSingleSelection = true; isSelectionRequired = true }
+        val group = MaterialButtonToggleGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            if (ceramicTheme) {
+                background = ceramicPanel(28, cSurface, recessed = true)
+                setPadding(dp(5), dp(3), dp(5), dp(3))
+            }
+        }
         val ids = ArrayList<Int>()
         for (o in options) {
             val b = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = o
                 if (appAppearance != LyraAppearance.CLASSIC) {
-                    cornerRadius = dp(appAppearance.radius(14))
+                    cornerRadius = dp(if (ceramicTheme) 24 else appAppearance.radius(14))
+                    if (ceramicTheme) {
+                        strokeWidth = 0
+                        backgroundTintList = ColorStateList(
+                            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                            intArrayOf(ceramicMarkBackground(), Color.TRANSPARENT))
+                        setTextColor(cOnSurface)
+                    }
                     if (themeLayout.dock == ThemeDock.CONSOLE || themeLayout.dock == ThemeDock.LEDGER)
                         typeface = Typeface.MONOSPACE
                 }
@@ -663,6 +874,12 @@ class MainActivity : AppCompatActivity() {
             text = title
             if (appAppearance != LyraAppearance.CLASSIC) {
                 cornerRadius = dp(appAppearance.radius(18))
+                if (ceramicTheme) {
+                    backgroundTintList = null
+                    background = RippleDrawable(ColorStateList.valueOf(cPrimary.withAlpha(0.16f)),
+                        ceramicPanel(27, ceramicMarkBackground()), ceramicPanel(27, Color.WHITE))
+                    setTextColor(cOnSurface)
+                }
                 val edge = if (themeLayout.dock == ThemeDock.LEDGER) cOnSurface else cPrimary
                 strokeColor = ColorStateList.valueOf(edge.withAlpha(if (themeLayout.dock == ThemeDock.CONSOLE) 0.75f else 0.47f))
                 if (themeLayout.dock == ThemeDock.CONSOLE || themeLayout.dock == ThemeDock.LEDGER) {
@@ -853,12 +1070,39 @@ class MainActivity : AppCompatActivity() {
         return String.format(Locale.ROOT, "%d:%02d", n / 60, n % 60)
     }
 
-    private fun importLrc(uri: Uri) {
-        val text = try {
-            contentResolver.openInputStream(uri)?.use { readBounded(it, PortableBackup.MAX_LRC) }
-        } catch (e: Exception) { null }
-        val ok = text != null && LyricsStore.importLrc(text.removePrefix("\uFEFF"))
-        Toast.makeText(this, if (ok) "Lyrics imported" else "That file has no timed lyrics (or nothing is playing)", Toast.LENGTH_LONG).show()
+    private fun chooseLyricsFile() {
+        pendingImportTarget = LyricsStore.importTarget()
+        if (pendingImportTarget == null) { toast("Play a song before importing lyrics."); return }
+        importLauncher.launch(arrayOf("*/*"))
+    }
+
+    private fun importLrc(uri: Uri, target: String) {
+        val song = listOf(LyricsStore.artist, LyricsStore.title).filter { it.isNotBlank() }.joinToString(" • ")
+        LibraryIo.worker.execute {
+            val text = try {
+                contentResolver.openInputStream(uri)?.use { readBounded(it, PortableBackup.MAX_LRC) }
+                    ?.removePrefix("\uFEFF")
+            } catch (e: Exception) { null }
+            val timed = Lrc.synced(text)
+            LibraryIo.main.post {
+                if (isFinishing || isDestroyed) return@post
+                when {
+                    target != LyricsStore.importTarget() -> toast("Song changed. Choose the file again.")
+                    text == null -> toast("Couldn’t read the file. Choose an .lrc file up to 512 KB.")
+                    !timed -> toast("Choose an .lrc file with at least three timed lines.")
+                    else -> lyraDialog().setTitle("Import lyrics?")
+                        .setMessage("Import for $song? This replaces any saved lyrics and timing edits for this song.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Import") { _, _ ->
+                            if (target != LyricsStore.importTarget()) toast("Song changed. Choose the file again.")
+                            else LyricsStore.importLrc(text, target) { ok ->
+                                if (!isFinishing && !isDestroyed)
+                                    toast(if (ok) "Lyrics imported for $song." else "Couldn’t save the lyrics for $song.")
+                            }
+                        }.show()
+                }
+            }
+        }
     }
 
     // ---- the screen ----
@@ -874,6 +1118,7 @@ class MainActivity : AppCompatActivity() {
         songSelectionBar?.visibility = View.GONE
         songShelf = null
         songRows.clear()
+        songArtworkRefresh.clear()
         emptySongs = null
         topTitle.text = if (editingTimestamps) "Edit lyrics" else settingsPage ?: pages[currentPage]
         editLyricsButton.visibility = if (!editingTimestamps && currentPage == 2) View.VISIBLE else View.GONE
@@ -928,14 +1173,17 @@ class MainActivity : AppCompatActivity() {
         val dock = themeLayout.dock
         orientation = if (useRail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
-        setPadding(dp(3), dp(4), dp(3), dp(4))
+        if (dock == ThemeDock.FLOAT) {
+            setPadding(dp(7), dp(6), dp(7), dp(7))
+            elevation = dp(6).toFloat()
+        } else setPadding(dp(3), dp(4), dp(3), dp(4))
         background = backdropDockBackground()
         destinationButtons.clear()
         pages.forEachIndexed { index, title ->
             val button = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                minimumHeight = dp(if (useRail) 57 else 50)
+                minimumHeight = dp(when { useRail -> 57; dock == ThemeDock.FLOAT -> 52; else -> 50 })
                 setPadding(dp(1), dp(4), dp(1), dp(4))
                 isFocusable = true
                 contentDescription = title
@@ -945,7 +1193,9 @@ class MainActivity : AppCompatActivity() {
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     imageTintList = ColorStateList.valueOf(cOnSurface)
                 }, LinearLayout.LayoutParams(dp(if (dock == ThemeDock.BEVEL) 27 else 22),
-                    dp(if (dock == ThemeDock.BEVEL) 27 else 22)))
+                    dp(if (dock == ThemeDock.BEVEL) 27 else 22)).apply {
+                    if (dock == ThemeDock.FLOAT) bottomMargin = dp(3)
+                })
                 addView(label(title, 11f, 0.93f, true).apply {
                     typeface = if (dock == ThemeDock.LEDGER || dock == ThemeDock.CONSOLE)
                         appAppearance.heading() else typeface
@@ -967,6 +1217,7 @@ class MainActivity : AppCompatActivity() {
             ((button as LinearLayout).getChildAt(0) as ImageView).imageTintList =
                 ColorStateList.valueOf(if (button.isSelected) cPrimary else cOnSurface.withAlpha(0.84f))
             button.background = when {
+                button.isSelected && ceramicTheme -> ceramicPanel(27, ceramicMarkBackground(), recessed = true)
                 button.isSelected -> panelBackground(if (themeLayout.dock == ThemeDock.CAPSULE) 28 else 11,
                     ColorUtils.blendARGB(cCard, cPrimary, 0.23f), 0.95f)
                 themeLayout.dock == ThemeDock.BEVEL -> panelBackground(10, cCard, 0.82f)
@@ -1004,7 +1255,7 @@ class MainActivity : AppCompatActivity() {
                     minimumHeight = dp(height)
                     setPadding(dp(if (stacked) 13 else 12), dp(9), dp(12), dp(9))
                     background = panelBackground(if (feature) 25 else 18, cCard, if (feature) 0.78f else 0.84f)
-                    if (style.dock == ThemeDock.BEVEL || style.dock == ThemeDock.CAPSULE)
+                    if (style.dock in setOf(ThemeDock.BEVEL, ThemeDock.CAPSULE, ThemeDock.FLOAT))
                         elevation = dp(if (style.dock == ThemeDock.BEVEL) 4 else 2).toFloat()
                     isFocusable = true
                     contentDescription = tile.title
@@ -1028,7 +1279,11 @@ class MainActivity : AppCompatActivity() {
                 val iconSize = if (feature) 41 else if (stacked) 29 else 23
                 val emblem = ImageView(this).apply {
                     setImageDrawable(themedIcon(context, tile.icon))
-                    if (style.dock in setOf(ThemeDock.GARDEN, ThemeDock.BEVEL, ThemeDock.CAPSULE)) {
+                    if (style.dock == ThemeDock.FLOAT) {
+                        background = ceramicPanel(iconSize, cSurface, recessed = true)
+                        val pad = dp(4)
+                        setPadding(pad, pad, pad, pad)
+                    } else if (style.dock in setOf(ThemeDock.GARDEN, ThemeDock.BEVEL, ThemeDock.CAPSULE)) {
                         background = panelBackground(iconSize, cSurface, 0.76f)
                         val pad = dp(if (feature) 7 else 3)
                         setPadding(pad, pad, pad, pad)
@@ -1050,7 +1305,7 @@ class MainActivity : AppCompatActivity() {
                     if (index != range.last) marginEnd = dp(style.space)
                 })
             }
-            if (range.count() == 1 && style.dock in setOf(ThemeDock.STOCK, ThemeDock.SHEET))
+            if (range.count() == 1 && style.dock in setOf(ThemeDock.STOCK, ThemeDock.SHEET, ThemeDock.FLOAT))
                 row.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
             content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(style.space) })
         }
@@ -1075,16 +1330,32 @@ class MainActivity : AppCompatActivity() {
         section("Themes") {
             addView(label("Themes change the app’s shape, texture and icons. Your Colors choice stays the same.", 13f, 0.78f))
             gap()
-            LyraAppearance.entries.chunked(2).forEach { pair ->
+            // Put Ceramic Mint first in its own measured, full-width row.
+            // A weighted MATCH_PARENT child beside a zero-height spacer can
+            // collapse when the parent itself has a wrap-content height.
+            val themeRows = listOf(listOf(LyraAppearance.CERAMIC)) +
+                LyraAppearance.entries.filterNot { it == LyraAppearance.CERAMIC }.chunked(2)
+            themeRows.forEach { pair ->
                 val choices = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
                 pair.forEachIndexed { index, look ->
                     val selected = appAppearance == look
+                    val ceramicPreview = if (look == LyraAppearance.CERAMIC)
+                        android.view.ContextThemeWrapper(context, R.style.Theme_Lyrics).apply {
+                            applyCeramicMaterial(this, defaultMint = true)
+                        } else null
+                    val ceramicInk = ceramicPreview?.let {
+                        MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface, cOnSurface)
+                    }
                     val card = LinearLayout(context).apply {
                         orientation = LinearLayout.VERTICAL
                         gravity = Gravity.CENTER_VERTICAL
                         minimumHeight = dp(100)
                         setPadding(dp(10), dp(8), dp(10), dp(8))
-                        background = look.surface(context, cCard, cPrimary, 18).apply {
+                        background = if (ceramicPreview != null) ceramicPanel(24,
+                            MaterialColors.getColor(ceramicPreview, if (selected)
+                                com.google.android.material.R.attr.colorPrimaryContainer
+                            else com.google.android.material.R.attr.colorSurfaceContainer, cCard))
+                        else look.surface(context, cCard, cPrimary, 18).apply {
                             if (selected) setStroke(dp(2), cPrimary)
                         }
                         isFocusable = true
@@ -1095,19 +1366,29 @@ class MainActivity : AppCompatActivity() {
                         }
                         addView(ImageView(context).apply {
                             setImageDrawable(look.icon(context, R.drawable.ui_style))
+                            if (ceramicInk != null) imageTintList = ColorStateList.valueOf(ceramicInk)
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { bottomMargin = dp(4) })
                         addView(label(look.title + if (selected) " ✓" else "", 14f, 1f, true).apply {
                             typeface = look.heading()
+                            if (ceramicInk != null) setTextColor(ceramicInk)
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         })
-                        addView(label(look.description, 11f, 0.75f))
+                        addView(label(look.description, 11f, 0.75f).apply {
+                            if (ceramicInk != null) setTextColor(ceramicInk.withAlpha(0.78f))
+                        })
                     }
-                    choices.addView(card, LinearLayout.LayoutParams(0, -1, 1f).apply {
-                        if (index == 0) marginEnd = dp(7)
-                    })
+                    if (pair.size == 1) {
+                        choices.addView(card, LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ))
+                    } else {
+                        choices.addView(card, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                            if (index == 0) marginEnd = dp(7)
+                        })
+                    }
                 }
-                if (pair.size == 1) choices.addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
                 addView(choices, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
             }
         }
@@ -1170,9 +1451,9 @@ class MainActivity : AppCompatActivity() {
                         selectBackdrop(BackdropMode.fromPreference(types[i]))
                     }.setNegativeButton("Cancel", null).show()
             }
-            if (Prefs.appBackdrop == "blur" || Prefs.appBackdrop == "photo") {
+            if (resolvedBackdrop == "blur" || resolvedBackdrop == "photo") {
                 action(if (fallbackPhotoSaved) "Change wallpaper photo" else "Choose wallpaper photo") {
-                    if (Prefs.appBackdrop == "blur") chooseBlurredWallpaper.launch(arrayOf("image/*"))
+                    if (resolvedBackdrop == "blur") chooseBlurredWallpaper.launch(arrayOf("image/*"))
                     else chooseClearWallpaper.launch(arrayOf("image/*"))
                 }
                 if (fallbackPhotoSaved) action("Remove wallpaper photo", ::forgetWallpaperPhoto)
@@ -1244,7 +1525,7 @@ class MainActivity : AppCompatActivity() {
         }
         section("Edit & import") {
             action("Edit lines & timestamps", ::showTimestampEditor)
-            action("Import .lrc") { importLauncher.launch(arrayOf("*/*")) }
+            action("Import .lrc", ::chooseLyricsFile)
         }
     }
 
@@ -1262,20 +1543,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun backdropDockBackground(): android.graphics.drawable.Drawable {
         val dock = themeLayout.dock
-        return if (dock == ThemeDock.STOCK) panelBackground(0, cCard, if (glass) 0.66f else 1f)
+        return if (dock == ThemeDock.FLOAT) ceramicPanel(30, cCard, opacity = if (glass) 0.92f else 1f)
+            else if (dock == ThemeDock.STOCK) panelBackground(0, cCard, if (glass) 0.66f else 1f)
             else panelBackground(if (dock == ThemeDock.CAPSULE) 30 else 16, cCard, if (glass) 0.76f else 1f)
     }
 
     private fun selectBackdrop(mode: BackdropMode) {
         if (appearanceRefreshPending || mode.preference == resolvedBackdrop) return
         if (!mode.canApplyInPlace) {
-            requestAppearanceRefresh { Prefs.appBackdrop = mode.preference }
+            requestAppearanceRefresh { saveBackdrop(mode) }
             return
         }
 
         // Keep this Activity and its already alpha-capable window when the user selects
         // Transparent (or Off). Only photos need the alternate content tree.
-        Prefs.appBackdrop = mode.preference
+        saveBackdrop(mode)
         fallbackPhotoSaved = false
         wallpaper.applyLiveMode(mode)
         if (::wallpaperImage.isInitialized) wallpaperImage.setImageDrawable(null)
@@ -1293,7 +1575,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun forgetWallpaperPhoto() {
         val app = applicationContext
-        val blur = Prefs.appBackdrop == "blur"
+        val blur = resolvedBackdrop == "blur"
         LibraryIo.worker.execute { WallpaperPhoto.clear(app, blur) }
         applyWallpaperPhoto(null)
         rebuildAtSameScroll()
@@ -1529,6 +1811,10 @@ class MainActivity : AppCompatActivity() {
             contentDescription = "Lyrics and timestamps"
             setTextColor(cOnSurface)
             setHintTextColor(cOnSurface.withAlpha(0.65f))
+            if (ceramicTheme) {
+                background = ceramicPanel(21, cSurface, recessed = true)
+                setPadding(dp(13), dp(11), dp(13), dp(11))
+            }
             setText(editDraft)
             setSelection(editCursor.coerceIn(0, text.length))
             isEnabled = !editSaving
@@ -1668,7 +1954,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(inset, inset, inset, inset)
             imageTintList = ColorStateList.valueOf(cOnSurface)
             background = RippleDrawable(ColorStateList.valueOf(cOnSurface.withAlpha(0.20f)),
-                null, GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) })
+                if (ceramicTheme) android.graphics.drawable.InsetDrawable(ceramicPanel(24, cCard), dp(3)) else null,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) })
+            if (ceramicTheme) setPadding(inset, inset, inset, inset)
             contentDescription = title
             TooltipCompat.setTooltipText(this, title)
             setOnClickListener(action)
@@ -1733,7 +2021,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return FrameLayout(this).apply {
-            background = panelBackground(24, cCard)
+            background = if (ceramicTheme) ceramicPanel(26, cSurface, recessed = true) else panelBackground(24, cCard)
             addView(searchInput, FrameLayout.LayoutParams(-1, dp(48)))
         }
     }
@@ -1811,7 +2099,6 @@ class MainActivity : AppCompatActivity() {
         showLyraMenu(anchor, listOf(
             MenuChoice(1, "Preferred player"),
             MenuChoice(2, if (Prefs.saveHistory) "Pause history" else "Resume history"),
-            MenuChoice(6, "Reload all covers", SongHistory.songs.isNotEmpty() && !CoverRefresh.running),
             MenuChoice(3, "Clear history", SongHistory.songs.isNotEmpty())
         )) {
             when (it) {
@@ -1822,14 +2109,14 @@ class MainActivity : AppCompatActivity() {
                     toast(if (Prefs.saveHistory) "History resumed" else "History paused")
                 }
                 3 -> lyraDialog().setTitle("Clear song history?")
-                    .setMessage("Saved lyrics and settings are kept.")
+                    .setMessage("Custom covers for these songs are removed. Saved lyrics and settings are kept.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Clear") { _, _ ->
-                        CoverRefresh.clear(this)
+                        SongCovers.clear(this)
+                        resolvedArtwork.evictAll()
                         forgetLocalLinks(localLinks.all.keys)
                         SongHistory.clear()
                     }.show()
-                6 -> reloadCovers()
             }
         }
     }
@@ -1940,29 +2227,6 @@ class MainActivity : AppCompatActivity() {
             .setOnCancelListener { showPreferredPlayers() }.show()
     }
 
-    private fun reloadCovers() {
-        val tracks = songCatalog(SongHistory.songs).map { it.display }
-        if (tracks.isEmpty() || CoverRefresh.running) return
-        lyraDialog().setTitle("Reload all covers?")
-            .setMessage("Lyra sends song titles, artists, and album names to MusicBrainz over HTTPS to find artwork. If there’s no clear match, Lyra keeps the existing cover.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Reload") { _, _ ->
-                val owner = java.lang.ref.WeakReference(this)
-                toast("Refreshing covers…")
-                CoverRefresh.refresh(applicationContext, tracks) { updated, total, unavailable ->
-                    owner.get()?.takeIf { !it.isDestroyed && !it.isFinishing }?.let { screen ->
-                        screen.lastSwipeMatches = emptyList()
-                        if (!screen.swipeTouch) screen.renderSongs(force = true)
-                        screen.toast(when {
-                            unavailable -> "Artwork service unavailable for some songs. Updated $updated of $total; existing covers kept."
-                            updated == 0 -> "No reliable cover matches. Existing covers kept."
-                            else -> "Updated $updated of $total covers."
-                        })
-                    }
-                }
-            }.show()
-    }
-
     private fun buildSongs() {
         val holder = FrameLayout(this)
         songShelf = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1970,7 +2234,8 @@ class MainActivity : AppCompatActivity() {
         holder.addView(songShelf, FrameLayout.LayoutParams(-1, -2))
         holder.addView(emptySongs, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         content.addView(holder, LinearLayout.LayoutParams(-1, 0, 1f))
-        lastSwipeMatches = emptyList()
+        lastSongsLayout = null
+        lastPlayerArtwork = emptyMap()
         renderSongs()
     }
 
@@ -2025,11 +2290,13 @@ class MainActivity : AppCompatActivity() {
             val count = ids.size
             if (count > 0) lyraDialog()
                 .setTitle(if (count == 1) "Remove song from history?" else "Remove $count songs from history?")
-                .setMessage("Your music files and saved lyrics stay unchanged.")
+                .setMessage("Custom covers for these songs are removed. Your music files and saved lyrics stay unchanged.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete") { _, _ ->
                     finishSongSelection()
                     forgetLocalLinks(ids)
+                    SongCovers.removeSongs(this, ids)
+                    ids.forEach(::forgetResolvedArtwork)
                     SongHistory.removeCatalogEntries(ids)
                     renderSongs(force = true)
                 }.show()
@@ -2059,21 +2326,35 @@ class MainActivity : AppCompatActivity() {
         shownSongIds = found.mapTo(linkedSetOf()) { it.catalogId }
         selectedSongs.retainAll(shownSongIds)
         updateSongSelection()
-        val matches = if (Prefs.historyView == 2) {
+        val mode = Prefs.historyView
+        val columns = if (resources.configuration.screenWidthDp >= 600) 3 else 2
+        val matches = if (mode == 2) {
             val selected = swipeOrder.getOrNull(swipeIndex)
             val ordered = stableSwipeDeck(swipeOrder, found)
             swipeOrder = ordered.map { it.identity }
             swipeIndex = selected?.let { swipeOrder.indexOf(it) }?.takeIf { it >= 0 } ?: swipeIndex
-            // Ignore updates that only change the most recent play time: keep the gesture/card intact.
-            val visual = ordered.map { it.copy(playedAt = 0L) }
-            if (!force && visual.isNotEmpty() && visual == lastSwipeMatches && shelf.childCount > 0) return
-            lastSwipeMatches = visual
+            swipeIndex = swipeIndex.coerceIn(0, ordered.lastIndex.coerceAtLeast(0))
             ordered
-        } else {
-            lastSwipeMatches = emptyList()
-            found
+        } else found
+        val layout = SongsLayout(mode, columns,
+            matches.map { SongCardShape(it.catalogId, it.title, songSubtitle(it)) },
+            if (mode == 2) matches.getOrNull(swipeIndex)?.catalogId else null,
+            all.isEmpty())
+        val previousArtwork = lastPlayerArtwork
+        lastPlayerArtwork = matches.associate { it.catalogId to it.cover }
+        if (!force && layout == lastSongsLayout) {
+            // Media sessions may resend thumbnails or timestamps while playing.
+            // Update only changed artwork; don't detach every stable card.
+            matches.forEach { song ->
+                if (previousArtwork[song.catalogId] != song.cover) {
+                    songArtworkRefresh[song.catalogId]?.invoke(song)
+                }
+            }
+            return
         }
+        lastSongsLayout = layout
         songRows.clear()
+        songArtworkRefresh.clear()
         shelf.removeAllViews()
         emptySongs?.apply {
             text = if (all.isEmpty()) "No music played" else "No results"
@@ -2081,9 +2362,8 @@ class MainActivity : AppCompatActivity() {
         }
         shelf.visibility = if (matches.isEmpty()) View.GONE else View.VISIBLE
         if (matches.isEmpty()) return
-        when (Prefs.historyView) {
+        when (mode) {
             1 -> {
-                val columns = if (resources.configuration.screenWidthDp >= 600) 3 else 2
                 for (group in matches.chunked(columns)) {
                     val row = LinearLayout(this)
                     for (song in group) row.addView(songCard(song, 1),
@@ -2291,7 +2571,28 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    private val coverCache = android.util.LruCache<String, Bitmap>(32)
+    private data class ArtworkSlot(val songId: String, val small: Boolean)
+    private data class ArtworkFrame(val bitmap: Bitmap, val source: String)
+    private val resolvedArtwork = object : android.util.LruCache<ArtworkSlot, ArtworkFrame>(16 * 1024 * 1024) {
+        override fun sizeOf(key: ArtworkSlot, value: ArtworkFrame): Int =
+            value.bitmap.allocationByteCount.coerceAtLeast(1)
+    }
+
+    private fun songSubtitle(song: PlayedSong): String =
+        song.artist.ifBlank { song.album.ifBlank { "Unknown artist" } }
+
+    private fun forgetResolvedArtwork(songId: String) {
+        resolvedArtwork.remove(ArtworkSlot(songId, small = true))
+        resolvedArtwork.remove(ArtworkSlot(songId, small = false))
+    }
+
+    private fun refreshSongArtwork(songId: String) {
+        // A different view size must read the updated image on its next bind.
+        forgetResolvedArtwork(songId)
+        val song = songsById[songId]?.display ?: return
+        songArtworkRefresh[songId]?.invoke(song)
+    }
+
     private val coverWorkers = java.util.concurrent.Executors.newFixedThreadPool(2)
 
     override fun onDestroy() {
@@ -2307,33 +2608,59 @@ class MainActivity : AppCompatActivity() {
             setImageDrawable(themedIcon(context, R.drawable.ic_note))
             scaleType = if (mode == 2) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
             contentDescription = null
-            background = GradientDrawable().apply { cornerRadius = dp(appAppearance.radius(12)).toFloat(); setColor(cPrimary.withAlpha(0.24f)) }
+            background = if (ceramicTheme) ceramicPanel(19, cSurface, recessed = true)
+            else GradientDrawable().apply { cornerRadius = dp(appAppearance.radius(12)).toFloat(); setColor(cPrimary.withAlpha(0.24f)) }
+            if (ceramicTheme) {
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                imageTintList = ColorStateList.valueOf(cPrimary)
+            }
             clipToOutline = true
         }
-        fun cover(bitmap: Bitmap) {
+        val placeholderBackground = albumArt.background
+        val placeholderTint = albumArt.imageTintList
+        fun cover(bitmap: Bitmap?) {
+            if (bitmap == null) {
+                albumArt.setImageDrawable(themedIcon(albumArt.context, R.drawable.ic_note))
+                albumArt.imageTintList = placeholderTint
+                albumArt.background = placeholderBackground
+                return
+            }
+            albumArt.imageTintList = null
             albumArt.setImageBitmap(bitmap)
-            if (mode == 2) albumArt.background = GradientDrawable().apply {
+            if (mode == 2 && !ceramicTheme) albumArt.background = GradientDrawable().apply {
                 // The outline still rounds the artwork, but no broad coloured bars sit behind it.
                 cornerRadius = dp(appAppearance.radius(16)).toFloat()
                 setColor(Color.TRANSPARENT)
             }
         }
-        val cached = song.cover.takeIf(String::isNotEmpty)?.let(coverCache::get)
-        if (cached != null) cover(cached)
-        coverWorkers.execute {
-            val refreshed = CoverRefresh.bitmap(applicationContext, song, small = horizontal)
-            val original = if (refreshed == null && cached == null && song.cover.isNotEmpty()) song.coverBitmap()
-                ?.also { coverCache.put(song.cover, it) } else null
-            (refreshed ?: original)?.let { bitmap ->
-                LibraryIo.main.post { if (!isDestroyed && albumArt.isAttachedToWindow) cover(bitmap) }
+        val slot = ArtworkSlot(song.catalogId, small = horizontal)
+        var loadGeneration = 0
+        fun refreshArtwork(current: PlayedSong) {
+            val generation = ++loadGeneration
+            // Keep the previously resolved image visible until the new one
+            // arrives, and reject a late result from an earlier revision.
+            coverWorkers.execute {
+                val image = SongCovers.bitmap(applicationContext, current, small = horizontal)
+                    ?: current.cover.takeIf(String::isNotEmpty)?.let { current.coverBitmap() }
+                LibraryIo.main.post {
+                    if (!isDestroyed && albumArt.isAttachedToWindow && generation == loadGeneration) {
+                        if (image == null) resolvedArtwork.remove(slot)
+                        else resolvedArtwork.put(slot, ArtworkFrame(image, current.cover))
+                        cover(image)
+                    }
+                }
             }
         }
+        songArtworkRefresh[song.catalogId] = ::refreshArtwork
+        val retained = resolvedArtwork.get(slot)
+        retained?.let { cover(it.bitmap) }
+        if (retained == null || retained.source != song.cover) refreshArtwork(song)
         return LinearLayout(this).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = if (horizontal) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
             val inset = dp(when (dock) {
                 ThemeDock.LEDGER, ThemeDock.RAIL -> 6
-                ThemeDock.GARDEN, ThemeDock.BEVEL, ThemeDock.CAPSULE -> 12
+                ThemeDock.GARDEN, ThemeDock.BEVEL, ThemeDock.CAPSULE, ThemeDock.FLOAT -> 12
                 else -> 9
             })
             setPadding(inset, inset, inset, inset)
@@ -2344,7 +2671,7 @@ class MainActivity : AppCompatActivity() {
             val size = dp(when (mode) {
                 0 -> when (dock) {
                     ThemeDock.LEDGER, ThemeDock.RAIL -> 43
-                    ThemeDock.GARDEN, ThemeDock.CAPSULE -> 64
+                    ThemeDock.GARDEN, ThemeDock.CAPSULE, ThemeDock.FLOAT -> 64
                     else -> 54
                 }
                 2 -> minOf((resources.configuration.screenHeightDp * 0.62f).toInt(), 620).coerceAtLeast(120)
@@ -2358,10 +2685,20 @@ class MainActivity : AppCompatActivity() {
                     if (dock != ThemeDock.STOCK) typeface = appAppearance.heading()
                     maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
                 })
-                val subtitle = song.artist.ifBlank { song.album.ifBlank { "Unknown artist" } }
+                val subtitle = songSubtitle(song)
                 addView(label(subtitle, 12f, 0.7f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
             }
-            addView(words, if (horizontal) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-1, -2))
+            val coverAction = iconButton(R.drawable.ui_more, "Custom cover for " + song.title) {
+                if (selectingSongs) toggleSongSelection(song.catalogId) else showCustomCover(song)
+            }
+            if (horizontal) {
+                addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(coverAction, LinearLayout.LayoutParams(dp(48), dp(48)))
+            } else addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(coverAction, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }, LinearLayout.LayoutParams(-1, -2))
             if (horizontal) addView(ImageView(context).apply {
                 setImageDrawable(themedIcon(context, R.drawable.ui_play))
                 imageTintList = ColorStateList.valueOf(cOnSurface.withAlpha(0.70f))

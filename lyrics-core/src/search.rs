@@ -19,6 +19,7 @@ const MAX_CUES: usize = 8_000;
 const MAX_CUE_BYTES: usize = 8_192;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_RESULTS: usize = 14;
+pub(crate) const AUTO_PICKER_LIMIT: usize = 20;
 const MAX_TIME: f64 = 86_400.0;
 const AUTO: f64 = 0.55;
 const CACHE_SLOTS: usize = 96;
@@ -1061,6 +1062,9 @@ async fn lrclib(client: &Client, r: &Request, pairs: &[(String, String)], terms:
 }
 
 async fn netease(client: &Client, r: &Request, pairs: &[(String, String)], terms: &str) -> Hits {
+    netease_ranked(client, terms, |c| candidate_score(r, pairs, c)).await
+}
+async fn netease_ranked(client: &Client, terms: &str, rank: impl Fn(&Candidate) -> f64) -> Hits {
     const HOME: &str = "https://music.163.com/";
     let rows = json(
         client,
@@ -1091,7 +1095,7 @@ async fn netease(client: &Client, r: &Request, pairs: &[(String, String)], terms
                 duration: number(&row["duration"]) / 1000.0,
                 ..Candidate::default()
             };
-            c.score = candidate_score(r, pairs, &c);
+            c.score = rank(&c);
             (c.score >= 0.30).then_some((id, c))
         })
         .collect::<Vec<_>>();
@@ -1148,6 +1152,9 @@ async fn collect_subrequests<F: std::future::Future<Output = Result<Candidate, P
 }
 
 async fn kugou(client: &Client, r: &Request, pairs: &[(String, String)], terms: &str) -> Hits {
+    kugou_ranked(client, terms, |c| candidate_score(r, pairs, c)).await
+}
+async fn kugou_ranked(client: &Client, terms: &str, rank: impl Fn(&Candidate) -> f64) -> Hits {
     let rows = json(
         client,
         "https://mobileservice.kugou.com/api/v3/search/song",
@@ -1179,7 +1186,7 @@ async fn kugou(client: &Client, r: &Request, pairs: &[(String, String)], terms: 
                 duration: number(&row["duration"]),
                 ..Candidate::default()
             };
-            c.score = candidate_score(r, pairs, &c);
+            c.score = rank(&c);
             (c.score >= 0.30).then_some((hash.to_owned(), c))
         })
         .collect::<Vec<_>>();
@@ -2386,6 +2393,16 @@ fn dedup_lyrics(cands: &mut Vec<Candidate>) {
             .trim();
         seen.insert(Sha256::digest(lyric.as_bytes()))
     });
+}
+
+#[path = "search/windows_v3.rs"]
+mod picker_v3;
+
+pub async fn online_picker(r: &Request, speed: u32) -> SearchResult {
+    if !r.query.trim().is_empty() {
+        return online(r).await;
+    }
+    picker_v3::online(r, speed).await
 }
 
 pub async fn online(r: &Request) -> SearchResult {

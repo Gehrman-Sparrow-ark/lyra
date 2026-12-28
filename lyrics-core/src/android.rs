@@ -41,10 +41,11 @@ fn dispatch(input: &str) -> Value {
             match WORKER.as_ref() {
                 Some(rt) => {
                     let request = state::request(&v);
+                    let speed = v["speed"].as_u64().unwrap_or(100).clamp(50, 200) as u32;
                     json!(rt.block_on(async {
                         if obsolete(&v) { return search::SearchResult::default(); }
                         tokio::select! {
-                            result = search::online(&request) => result,
+                            result = search::online_picker(&request, speed) => result,
                             () = async { while !obsolete(&v) { tokio::time::sleep(std::time::Duration::from_millis(80)).await; } } =>
                                 search::SearchResult::default(),
                         }

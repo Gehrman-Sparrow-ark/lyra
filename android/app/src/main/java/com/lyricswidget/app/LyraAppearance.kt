@@ -16,7 +16,8 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
     FUTURE("future", "Futuristic / System OS", "Angular cards, outlined controls and instrument-style headings."),
     GLASS("glass", "Liquid Glass", "Glossy transparent cards, highlights and rounded icons."),
     WORKFLOWS("workflows", "Workflows", "Quiet dashboard panels and compact sidebar-style icons."),
-    WALLPAPER("wallpaper", "Wallpaper Overlay", "The phone wallpaper shows behind translucent panels and controls.");
+    WALLPAPER("wallpaper", "Wallpaper Overlay", "The phone wallpaper shows behind translucent panels and controls."),
+    CERAMIC("ceramic", "Ceramic Mint", "Soft raised ceramic, recessed wells and an airy floating dock.");
 
     fun radius(base: Int): Int = when (this) {
         CLASSIC -> base
@@ -27,6 +28,7 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
         GLASS -> (base * 1.35f).toInt().coerceAtMost(44)
         WORKFLOWS -> base * 4 / 10
         WALLPAPER -> base * 6 / 10
+        CERAMIC -> if (base == 0) 0 else (base + 6).coerceAtMost(32)
     }
 
     fun surface(context: Context, fill: Int, ink: Int, radiusDp: Int, alpha: Float = 1f): GradientDrawable {
@@ -45,6 +47,10 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
             GLASS -> intArrayOf(pearl(0.43f).withAlpha(alpha * 0.94f), fill.withAlpha(alpha * 0.62f),
                 tinted(0.12f).withAlpha(alpha * 0.82f), pearl(0.30f).withAlpha(alpha * 0.94f))
             WORKFLOWS -> intArrayOf(tinted(0.045f).withAlpha(alpha), fill.withAlpha(alpha))
+            CERAMIC -> intArrayOf(
+                ColorUtils.blendARGB(fill, 0xffffffff.toInt(), if (light) 0.56f else 0.13f).withAlpha(alpha),
+                fill.withAlpha(alpha),
+                ColorUtils.blendARGB(fill, 0xff232b2e.toInt(), if (light) 0.09f else 0.28f).withAlpha(alpha))
             WALLPAPER -> intArrayOf(tinted(0.12f).withAlpha(alpha * 0.59f), fill.withAlpha(alpha * 0.79f))
         }
         val outline = when (this) {
@@ -56,6 +62,7 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
             GLASS -> 0.48f
             WORKFLOWS -> 0.20f
             WALLPAPER -> 0.28f
+            CERAMIC -> if (light) 0.85f else 0.19f
         }
         val direction = when (this) {
             CHROME, GLASS -> GradientDrawable.Orientation.TOP_BOTTOM
@@ -68,7 +75,8 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
                 cornerRadii = floatArrayOf(r, r, r * 0.65f, r * 0.65f, r, r, r * 0.53f, r * 0.53f)
             } else cornerRadius = r
             val edge = if (this@LyraAppearance == CHROME) metal(0.85f)
-                else if (this@LyraAppearance == GLASS) pearl(0.90f) else ink
+                else if (this@LyraAppearance == GLASS) pearl(0.90f)
+                else if (this@LyraAppearance == CERAMIC) 0xffffffff.toInt() else ink
             if (outline > 0) setStroke(context.dp(1), edge.withAlpha(outline * alpha))
         }
     }
@@ -78,7 +86,7 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
         BOTANICAL -> "serif"
         CHROME -> "sans-serif-condensed"
         GLASS -> "sans-serif-light"
-        WORKFLOWS -> "sans-serif-medium"
+        WORKFLOWS, CERAMIC -> "sans-serif-medium"
         else -> "sans-serif"
     }, Typeface.BOLD)
 
@@ -92,6 +100,7 @@ internal enum class LyraAppearance(val id: String, val title: String, val descri
             GLASS -> glassIconResource(resource)
             WORKFLOWS -> workflowsIconResource(resource)
             WALLPAPER -> wallpaperIconResource(resource)
+            CERAMIC -> ceramicIconResource(resource)
         })?.mutate()
 
     companion object {

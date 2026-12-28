@@ -345,7 +345,7 @@ class OverlayController(private val ctx: Context) {
                 if (Prefs.lyricsOnly) card?.rebuild()
             }
             "preferredPlayers", "preferredPlayer", "addedPlayers", "historyView", "saveHistory",
-            "autoUpdate", "appMode", "appAccent", "appBackdrop", "whiteLogo" -> Unit
+            "autoUpdate", "appMode", "appAccent", "appBackdrop", "appGlassBackdrop", "whiteLogo" -> Unit
             else -> {
                 if (!styleQueued) {
                     styleQueued = true

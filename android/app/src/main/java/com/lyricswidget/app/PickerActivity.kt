@@ -256,7 +256,20 @@ class PickerActivity : AppCompatActivity() {
             setDrawSelectorOnTop(true)
             setOnItemClickListener { _, view, _, _ ->
                 val candidate = (view as? ResultRow)?.boundCandidate
-                if (candidate != null && LyricsStore.pick(candidate)) finish()
+                if (candidate == null) return@setOnItemClickListener
+                val trackKey = LyricsStore.key()
+                fun choose() {
+                    if (LyricsStore.hasPlayer && LyricsStore.key() == trackKey && LyricsStore.pick(candidate)) finish()
+                }
+                if (candidate.source == "local" && NativeLyrics.call("localConflict",
+                        "duration" to LyricsStore.length, "speed" to LyricsStore.lyricSpeed,
+                        "length" to (lyricDurationTag(candidate.lrc).takeIf { it > 0 } ?: candidate.duration)) == true) {
+                    androidx.appcompat.app.AlertDialog.Builder(this@PickerActivity)
+                        .setTitle("Different recording length")
+                        .setMessage("These saved lyrics may be out of sync with this version. Use them anyway?")
+                        .setPositiveButton("Use lyrics") { _, _ -> choose() }
+                        .setNegativeButton("Cancel", null).show()
+                } else choose()
             }
         }
         panel.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -382,9 +395,11 @@ class PickerActivity : AppCompatActivity() {
         info.text = when {
             !submitBtn.isEnabled -> "No song detected."
             store.cands.isEmpty() && store.busy -> "Searching…"
-            store.cands.isEmpty() && store.status.startsWith("couldn't") -> "Couldn’t reach the lyric sources. Try again."
+            store.status.contains("retrying") -> "Some sources didn’t respond. Retrying automatically…"
+            store.cands.isEmpty() && (store.status.contains("requests failed") || store.status.startsWith("search failed")) ->
+                "Couldn’t reach the lyric sources. Tap Search to retry."
             store.cands.isEmpty() && store.status.contains("timed out") -> "Search timed out. Try again."
-            store.cands.isEmpty() -> "Nothing found. Try a different artist or title."
+            store.cands.isEmpty() -> "Nothing found. Tap Search to retry or enter a different title."
             store.busy -> "Searching for more…"
             else -> "Tap a result to use it. Your choice is saved on this phone."
         }
